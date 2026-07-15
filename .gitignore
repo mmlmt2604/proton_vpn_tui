@@ -1,0 +1,12 @@
+# build output
+/pvpn
+
+# local editor/agent state
+.claude/settings.local.json
+docs/superpowers/
+.superpowers/
+.codex
+.claude
+.agents
+.superpowers/
+.github
