@@ -13,6 +13,33 @@ import (
 	"proton_vpn_tui/internal/vpn"
 )
 
+func TestConnectCommandStopsWhenProgramContextIsCanceled(t *testing.T) {
+	operationCtx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	deps := Deps{
+		OperationContext: operationCtx,
+		Connect: func(ctx context.Context, _ api.LogicalServer) (vpn.ConnectionStatus, error) {
+			close(started)
+			<-ctx.Done()
+			return vpn.ConnectionStatus{}, ctx.Err()
+		},
+	}
+	result := make(chan tea.Msg, 1)
+	go func() { result <- deps.connectCmd(api.LogicalServer{Name: "NL#1"}, 2)() }()
+	<-started
+	cancel()
+
+	select {
+	case msg := <-result:
+		failed, ok := msg.(operationFailedMsg)
+		if !ok || !errors.Is(failed.err, context.Canceled) {
+			t.Fatalf("result = %#v, want canceled operation failure", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect command did not stop after program context cancellation")
+	}
+}
+
 func TestServerList_EnterConnectsAndShowsDashboard(t *testing.T) {
 	var connectedTo string
 	deps := Deps{
@@ -287,13 +314,19 @@ func TestApp_PendingProfileConnectBlocksAbandonAndSecondConnect(t *testing.T) {
 		{Type: tea.KeyRunes, Runes: []rune("m")},
 		{Type: tea.KeyRunes, Runes: []rune("i")},
 		{Type: tea.KeyEsc},
-		{Type: tea.KeyCtrlC},
 	} {
 		var cmd tea.Cmd
 		app, cmd = updateApp(t, app, key)
 		if cmd != nil || app.screen != screenProfiles || !app.connectionPending {
 			t.Fatalf("pending connect allowed %q: cmd=%v screen=%v pending=%v", key.String(), cmd != nil, app.screen, app.connectionPending)
 		}
+	}
+	_, quitCmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if quitCmd == nil {
+		t.Fatal("pending connect blocked Ctrl+C")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("pending connect Ctrl+C emitted %T, want tea.QuitMsg", quitCmd())
 	}
 	if connectCalls != 0 {
 		t.Fatalf("a second connect ran before A completed: calls=%d", connectCalls)
@@ -333,7 +366,6 @@ func TestApp_PendingDisconnectBlocksQuitSwitchAndEscape(t *testing.T) {
 		t.Fatalf("pending disconnect footer is unsafe: %q", footer)
 	}
 	for _, key := range []tea.KeyMsg{
-		{Type: tea.KeyCtrlC},
 		{Type: tea.KeyRunes, Runes: []rune("s")},
 		{Type: tea.KeyEsc},
 	} {
@@ -342,6 +374,13 @@ func TestApp_PendingDisconnectBlocksQuitSwitchAndEscape(t *testing.T) {
 		if cmd != nil || app.screen != screenDashboard || !app.connectionPending {
 			t.Fatalf("pending disconnect allowed %q: cmd=%v screen=%v pending=%v", key.String(), cmd != nil, app.screen, app.connectionPending)
 		}
+	}
+	_, quitCmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if quitCmd == nil {
+		t.Fatal("pending disconnect blocked Ctrl+C")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("pending disconnect Ctrl+C emitted %T, want tea.QuitMsg", quitCmd())
 	}
 	if disconnectCalls != 0 {
 		t.Fatalf("disconnect command ran early: calls=%d", disconnectCalls)
@@ -472,6 +511,12 @@ func TestApp_ReconciliationFailureMarksConnectionStateUnknown(t *testing.T) {
 		t.Fatal("unknown state did not return quit teardown command")
 	}
 	quitCmd()
+	if disconnectCalls != 1 {
+		t.Fatalf("disconnect calls before exit cleanup = %d, want reconciliation attempt only", disconnectCalls)
+	}
+	if err := app.DisconnectOnExit(context.Background()); err == nil {
+		t.Fatal("expected exit cleanup disconnect failure")
+	}
 	if disconnectCalls != 2 {
 		t.Fatalf("disconnect calls = %d, want reconciliation attempt plus quit teardown", disconnectCalls)
 	}

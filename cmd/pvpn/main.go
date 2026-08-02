@@ -113,6 +113,47 @@ type tuiRuntime struct {
 	Run           func(tui.Deps) error
 }
 
+const tuiExitCleanupTimeout = 5 * time.Second
+
+// runTUIProgram restores the terminal before attempting tunnel cleanup. The
+// cleanup is also bounded because it is best effort during process exit; a
+// wedged privileged helper must never hold the user's terminal hostage.
+func runTUIProgram(deps tui.Deps) error {
+	operationCtx, cancelOperations := context.WithCancel(context.Background())
+	deps.OperationContext = operationCtx
+	model, err := tea.NewProgram(tui.NewApp(deps), tea.WithAltScreen()).Run()
+	// Bubble Tea has restored the terminal at this point. Stop any selection
+	// command still running before reconciling the final tunnel state.
+	cancelOperations()
+	app, ok := model.(tui.App)
+	if ok {
+		cleanupTUIOnExit(app, tuiExitCleanupTimeout)
+	}
+	return err
+}
+
+type tuiExitModel interface {
+	NeedsDisconnectOnExit() bool
+	DisconnectOnExit(context.Context) error
+}
+
+func cleanupTUIOnExit(app tuiExitModel, timeout time.Duration) {
+	if !app.NeedsDisconnectOnExit() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = app.DisconnectOnExit(ctx)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
 func productionTUIRuntime() tuiRuntime {
 	return tuiRuntime{
 		EUID: func() int { return os.Geteuid() },
@@ -134,10 +175,7 @@ func productionTUIRuntime() tuiRuntime {
 				},
 			})
 		},
-		Run: func(deps tui.Deps) error {
-			_, err := tea.NewProgram(tui.NewApp(deps), tea.WithAltScreen()).Run()
-			return err
-		},
+		Run: runTUIProgram,
 	}
 }
 

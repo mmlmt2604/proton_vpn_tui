@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"proton_vpn_tui/internal/api"
 	"proton_vpn_tui/internal/platform"
@@ -42,6 +43,17 @@ func TestProfileDirectoryIsBelowExistingConfigDirectory(t *testing.T) {
 type fakeBootstrapHelper struct {
 	closed bool
 	err    error
+}
+
+type blockingTUIExitModel struct {
+	release <-chan struct{}
+}
+
+func (m blockingTUIExitModel) NeedsDisconnectOnExit() bool { return true }
+
+func (m blockingTUIExitModel) DisconnectOnExit(context.Context) error {
+	<-m.release
+	return nil
 }
 
 func (h *fakeBootstrapHelper) Close() error {
@@ -257,6 +269,17 @@ func TestRunTuiRootSkipsPreflight(t *testing.T) {
 	if got := strings.Join(calls, ","); got != "detect,root-engine,run" {
 		t.Fatalf("calls = %q, want detect,root-engine,run", got)
 	}
+}
+
+func TestCleanupTUIOnExitIsBounded(t *testing.T) {
+	release := make(chan struct{})
+
+	started := time.Now()
+	cleanupTUIOnExit(blockingTUIExitModel{release: release}, 10*time.Millisecond)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("cleanup took %s; expected bounded return", elapsed)
+	}
+	close(release)
 }
 
 func TestProfileAndAPIConnectorsUseSharedBringUp(t *testing.T) {

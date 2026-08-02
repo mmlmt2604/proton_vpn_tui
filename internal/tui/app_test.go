@@ -365,7 +365,7 @@ func TestApp_CtrlCQuits(t *testing.T) {
 	}
 }
 
-func TestApp_CtrlCDisconnectsBeforeQuitOnDashboard(t *testing.T) {
+func TestApp_CtrlCQuitsBeforeDisconnectingOnDashboard(t *testing.T) {
 	disconnected := false
 	app := NewApp(Deps{
 		Disconnect: func(context.Context) error {
@@ -385,11 +385,20 @@ func TestApp_CtrlCDisconnectsBeforeQuitOnDashboard(t *testing.T) {
 		t.Fatal("expected quit cmd")
 	}
 	msg := cmd()
-	if !disconnected {
-		t.Fatal("Disconnect was not called before quit")
+	if disconnected {
+		t.Fatal("Disconnect ran before Bubble Tea could restore the terminal")
 	}
 	if _, ok := msg.(tea.QuitMsg); !ok {
 		t.Fatalf("cmd() = %T, want tea.QuitMsg", msg)
+	}
+	if !app.NeedsDisconnectOnExit() {
+		t.Fatal("connected final model did not request exit cleanup")
+	}
+	if err := app.DisconnectOnExit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !disconnected {
+		t.Fatal("DisconnectOnExit did not tear down the tunnel")
 	}
 }
 

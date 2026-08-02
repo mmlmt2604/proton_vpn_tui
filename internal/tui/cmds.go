@@ -11,11 +11,24 @@ import (
 	"proton_vpn_tui/internal/vpn"
 )
 
+const asyncOperationTimeout = 30 * time.Second
+
+func (d Deps) operationContext() (context.Context, context.CancelFunc) {
+	base := d.OperationContext
+	if base == nil {
+		base = context.Background()
+	}
+	return context.WithTimeout(base, asyncOperationTimeout)
+}
+
 // Deps are the side-effecting operations the TUI depends on. Command
 // constructors fall back to fakeCmd when a dependency is absent so models
 // stay testable in isolation.
 type Deps struct {
-	StartLoggedIn bool
+	// OperationContext is canceled by the program runner when the TUI exits,
+	// allowing an in-flight connect or disconnect to stop with the UI.
+	OperationContext context.Context
+	StartLoggedIn    bool
 	// Username identifies the already-signed-in account when StartLoggedIn is
 	// set; after an in-app login it comes from the login result instead.
 	Username       string
@@ -66,7 +79,8 @@ func (d Deps) connectCmd(server api.LogicalServer, epoch uint64) tea.Cmd {
 		return fakeCmd()
 	}
 	return func() tea.Msg {
-		ctx := context.Background()
+		ctx, cancel := d.operationContext()
+		defer cancel()
 		st, err := d.Connect(ctx, server)
 		if err != nil {
 			return d.operationFailure(ctx, err, opAPIConnect, epoch)
@@ -80,7 +94,8 @@ func (d Deps) disconnectCmd(epoch uint64) tea.Cmd {
 		return fakeCmd()
 	}
 	return func() tea.Msg {
-		ctx := context.Background()
+		ctx, cancel := d.operationContext()
+		defer cancel()
 		if err := d.Disconnect(ctx); err != nil {
 			return d.operationFailure(ctx, err, opDisconnect, epoch)
 		}
@@ -93,7 +108,9 @@ func (d Deps) statusCmd(epoch uint64) tea.Cmd {
 		return fakeCmd()
 	}
 	return func() tea.Msg {
-		st, err := d.Status(context.Background())
+		ctx, cancel := d.operationContext()
+		defer cancel()
+		st, err := d.Status(ctx)
 		if err != nil {
 			return errMsg{err: err, op: opStatus, epoch: epoch}
 		}
@@ -203,7 +220,8 @@ func (d Deps) connectProfileCmd(profile profile.Profile, epoch uint64) tea.Cmd {
 		return fakeCmd()
 	}
 	return func() tea.Msg {
-		ctx := context.Background()
+		ctx, cancel := d.operationContext()
+		defer cancel()
 		status, err := d.ConnectProfile(ctx, profile)
 		if err != nil {
 			return d.operationFailure(ctx, err, opProfileConnect, epoch)

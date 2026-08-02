@@ -446,7 +446,7 @@ func TestDashboard_FlapCountedOnCounterReset(t *testing.T) {
 	}
 }
 
-func TestQuit_FromServerListWhileConnectedTearsDown(t *testing.T) {
+func TestQuit_FromServerListDefersTeardownUntilAfterExit(t *testing.T) {
 	disconnected := false
 	deps := Deps{
 		StartLoggedIn: true,
@@ -463,7 +463,13 @@ func TestQuit_FromServerListWhileConnectedTearsDown(t *testing.T) {
 		t.Fatal("expected quit cmd")
 	}
 	cmd()
+	if disconnected {
+		t.Fatal("teardown ran before the terminal could be restored")
+	}
+	if err := app.DisconnectOnExit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if !disconnected {
-		t.Fatal("quitting while connected must tear down the tunnel")
+		t.Fatal("exit cleanup did not tear down the tunnel")
 	}
 }

@@ -273,8 +273,14 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.dash.width, a.dash.height = m.Width, m.Height
 		return a, nil
 	case tea.KeyMsg:
+		// Quitting must always win, including while an asynchronous connection
+		// operation is pending. Otherwise a stalled helper/API call traps the
+		// user in the alternate screen with no working escape hatch.
+		if m.Type == tea.KeyCtrlC {
+			return a, tea.Quit
+		}
 		if a.connectionPending {
-			if m.Type == tea.KeyCtrlC || m.Type == tea.KeyEsc {
+			if m.Type == tea.KeyEsc {
 				return a, nil
 			}
 			switch a.screen {
@@ -292,9 +298,6 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return a, nil
 				}
 			}
-		}
-		if m.Type == tea.KeyCtrlC {
-			return a, a.quitCmd()
 		}
 		if m.Type == tea.KeyEsc {
 			// While the server list is in search mode, Esc cancels the search
@@ -315,7 +318,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.err = nil
 				return a.updateScreen(msg)
 			}
-			return a, a.quitCmd()
+			return a, tea.Quit
 		}
 		if a.screen == screenServers && !a.servers.searching && m.String() == "m" {
 			a.err = nil
@@ -803,20 +806,20 @@ func (a App) updateScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, cmd
 }
 
-// quitCmd disconnects an active tunnel before exiting so closing the TUI never
-// leaves the pvpn0 interface (and its routes) behind. The connected flag rather
-// than the current screen decides teardown, since the switch-endpoint flow can
-// quit from the server list while a tunnel is up. Disconnect runs synchronously
-// within the command so teardown completes before the program exits; any
-// teardown error is dropped since we are quitting regardless.
-func (a App) quitCmd() tea.Cmd {
-	if (a.connected || a.connectionUnknown) && a.deps.Disconnect != nil {
-		return func() tea.Msg {
-			_ = a.deps.Disconnect(context.Background())
-			return tea.Quit()
-		}
+// NeedsDisconnectOnExit reports whether the final model owns a tunnel that
+// should be torn down after Bubble Tea has restored the terminal.
+func (a App) NeedsDisconnectOnExit() bool {
+	return (a.connected || a.connectionUnknown) && a.deps.Disconnect != nil
+}
+
+// DisconnectOnExit performs the best-effort teardown requested by the final
+// model. The program runner calls this only after Bubble Tea has left raw mode
+// and the alternate screen, so slow cleanup cannot leave the terminal broken.
+func (a App) DisconnectOnExit(ctx context.Context) error {
+	if !a.NeedsDisconnectOnExit() {
+		return nil
 	}
-	return tea.Quit
+	return a.deps.Disconnect(ctx)
 }
 
 func fakeCmd() tea.Cmd { return func() tea.Msg { return nil } }

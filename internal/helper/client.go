@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync/atomic"
+	"time"
 
 	"proton_vpn_tui/internal/vpn"
 )
@@ -13,6 +14,8 @@ type HelperClient struct {
 	conn net.Conn
 	next atomic.Int64
 }
+
+const closeTimeout = 5 * time.Second
 
 func NewClient(conn net.Conn) *HelperClient { return &HelperClient{conn: conn} }
 
@@ -47,7 +50,9 @@ func (h *HelperClient) Detach(ctx context.Context) error {
 // Close transfers ownership to the helper before closing the connection, so
 // a routine client exit does not tear down a confirmed live tunnel.
 func (h *HelperClient) Close() error {
-	_, detachErr := h.call(context.Background(), Request{Op: "detach"})
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	_, detachErr := h.call(ctx, Request{Op: "detach"})
 	return errors.Join(detachErr, h.conn.Close())
 }
 
@@ -60,11 +65,31 @@ func (h *HelperClient) call(ctx context.Context, req Request) (Response, error) 
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
 	}
+	// net.Conn reads and writes do not observe context cancellation by
+	// themselves. Expire the connection deadline when the context finishes so
+	// a wedged privileged helper cannot block the TUI forever.
+	deadlineSet := make(chan struct{})
+	stopDeadline := context.AfterFunc(ctx, func() {
+		_ = h.conn.SetDeadline(time.Now())
+		close(deadlineSet)
+	})
+	defer func() {
+		if !stopDeadline() {
+			<-deadlineSet
+		}
+		_ = h.conn.SetDeadline(time.Time{})
+	}()
 	if err := WriteJSONLine(h.conn, req); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Response{}, ctxErr
+		}
 		return Response{}, err
 	}
 	var resp Response
 	if err := ReadJSONLine(h.conn, &resp); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Response{}, ctxErr
+		}
 		return Response{}, err
 	}
 	if !resp.OK {
