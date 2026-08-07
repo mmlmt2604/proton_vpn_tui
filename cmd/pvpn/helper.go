@@ -49,6 +49,19 @@ func runHelper(args []string, out io.Writer) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
+	lock, err := acquireHelperLock(*socket)
+	if err != nil {
+		if errors.Is(err, errHelperAlreadyRunning) {
+			fmt.Fprintf(out, "pvpn helper already running at %s\n", *socket)
+			return 0
+		}
+		fmt.Fprintln(out, err)
+		return 1
+	}
+	defer lock.Close()
+
+	// Holding the lock means any socket file left at this path belongs to a
+	// helper that died without cleaning up; safe to replace.
 	_ = os.Remove(*socket)
 	ln, err := net.Listen("unix", *socket)
 	if err != nil {
@@ -73,6 +86,12 @@ func runHelper(args []string, out io.Writer) int {
 	}()
 
 	fmt.Fprintf(out, "pvpn helper listening on %s (allowed uid %d)\n", *socket, *allowedUID)
+	// The helper outlives the CLI that spawned it via sudo and inherited its
+	// stdin/stdout/stderr for the password prompt. Left attached, this root
+	// daemon keeps the caller's terminal session open indefinitely, which
+	// leaves the shell's terminal state (e.g. echo) corrupted once the
+	// interactive session moves on. Detach now that the socket is ready.
+	detachFromTerminal()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -93,6 +112,49 @@ func runHelper(args []string, out io.Writer) int {
 			fmt.Fprintln(out, err)
 		}
 	}
+}
+
+// errHelperAlreadyRunning signals that another helper process currently holds
+// the lock for a socket path.
+var errHelperAlreadyRunning = errors.New("helper already running")
+
+// acquireHelperLock takes an exclusive, non-blocking flock on a lock file
+// beside the socket path so at most one helper ever binds a given socket.
+// Without this, two concurrent `pvpn tui`/`pvpn helper` invocations racing
+// while no helper is up yet can each unlink and rebind the socket, orphaning
+// whichever one loses the race as an unreachable background root process.
+// The lock is released automatically by the kernel when this process's file
+// descriptors close, including on crash, so there is nothing to reconcile on
+// startup.
+func acquireHelperLock(socket string) (*os.File, error) {
+	f, err := os.OpenFile(socket+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, errHelperAlreadyRunning
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+// detachFromTerminal releases the controlling terminal this process inherited
+// from the sudo command that spawned it, so the helper stops holding the
+// caller's terminal fds open for its entire (indefinite) lifetime.
+func detachFromTerminal() {
+	_, _ = syscall.Setsid()
+	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer devnull.Close()
+	fd := int(devnull.Fd())
+	_ = syscall.Dup2(fd, int(os.Stdin.Fd()))
+	_ = syscall.Dup2(fd, int(os.Stdout.Fd()))
+	_ = syscall.Dup2(fd, int(os.Stderr.Fd()))
 }
 
 func defaultAllowedUID() int {

@@ -143,7 +143,6 @@ func (a App) centeredScreen() bool {
 
 // headerView is the always-visible account and connection status bar.
 func (a App) headerView(w int) string {
-	logo := titleStyle.Render("⏻ pvpn")
 	acct := dimStyle.Render("not logged in")
 	if a.selection == selectionProfiles {
 		acct = dimStyle.Render("imported WireGuard profiles")
@@ -163,7 +162,7 @@ func (a App) headerView(w int) string {
 	} else if a.connected {
 		conn = goodStyle.Render("●") + " " + goodStyle.Render("vpn: connected to "+a.server)
 	}
-	left := logo + dimStyle.Render("  │  ") + acct
+	left := acct
 	gap := w - lipgloss.Width(left) - lipgloss.Width(conn)
 	if gap < 2 {
 		gap = 2
