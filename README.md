@@ -2,6 +2,8 @@
 
 An experimental terminal interface for using Proton VPN on Linux and WSL2, written in Go with [Bubble Tea](https://github.com/charmbracelet/bubbletea).
 
+![pvpn dashboard showing connection, security, network, and log panels](docs/screenshot.png)
+
 > [!IMPORTANT]
 > **This is an unofficial, community-built project.** It is not affiliated with, maintained by, sponsored by, or endorsed by Proton AG. “Proton VPN” is a trademark of Proton AG. For the official applications and support, visit [protonvpn.com](https://protonvpn.com/).
 
@@ -12,12 +14,13 @@ The project is under active development. Its route-based leak protection has not
 ## Features
 
 - Full-screen terminal UI for importing profiles, selecting servers, connecting, and viewing connection status
+- Live dashboard with server details, load, uptime, handshake age, latency, jitter, packet loss, throughput, and an event log
 - Import of standard Proton VPN WireGuard configurations
 - Kernel WireGuard support with a `wireguard-go` fallback
 - IPv4 and IPv6 policy routing
 - Route-based kill switch that fails closed if the tunnel interface disappears
+- Leak checks for public IP, DNS resolver ownership, and IPv6, re-runnable on demand
 - DNS configuration through `systemd-resolved` or a managed `resolv.conf` fallback
-- Connection statistics and DNS-route diagnostics
 - Privileged helper so the TUI itself can run as your normal user
 - Optional, experimental account login and live-server discovery
 
@@ -45,9 +48,9 @@ Package names vary by distribution. Run `pvpn doctor` after building to inspect 
 
 ## Build
 
-Clone the repository and run:
-
 ```sh
+git clone https://github.com/mmlmt2604/proton_vpn_tui.git
+cd proton_vpn_tui
 make build
 ```
 
@@ -75,7 +78,7 @@ On first use:
 
 `pvpn` requests administrator permission before opening the TUI when its privileged helper is not already running. The helper configures the WireGuard interface, routes, and DNS. Do not run the entire TUI with `sudo` unless you are troubleshooting.
 
-Imported profiles are shown first on later launches. Press `enter` on a profile to connect and `d` on the dashboard to disconnect.
+Imported profiles are shown first on later launches. Press `enter` on a profile to connect. On the dashboard, `d` disconnects, `s` switches server, `l` re-runs the leak checks, and `ctrl+c` quits while leaving the tunnel up.
 
 ## Commands
 
@@ -112,7 +115,7 @@ This mode communicates with undocumented Proton VPN API endpoints and presents a
 - **Profile secrets:** imported profiles contain a WireGuard private key. They are stored in `~/.config/pvpn/profiles/` (or `$XDG_CONFIG_HOME/pvpn/profiles/`) with directory mode `0700` and file mode `0600`.
 - **API credentials:** experimental API sessions and the WireGuard key seed are stored as `0600` plaintext files under `~/.config/pvpn/`. The project does not currently use an operating-system keyring.
 - **Split address families:** IPv4 and IPv6 are routed independently. If an imported full-tunnel profile omits `0.0.0.0/0` or `::/0`, the omitted family is blocked while connected instead of falling back to the physical default route. API-generated configurations use both families when the selected server advertises IPv6 support.
-- **DNS checks are diagnostic:** an inability to inspect resolver ownership or routes is reported as inconclusive; it is not proof that DNS is safe.
+- **Leak checks are diagnostic:** an inability to inspect resolver ownership or routes is reported as inconclusive; it is not proof that DNS or IPv6 is safe.
 - **WSL2 scope:** the tunnel covers traffic originating inside that WSL distribution, not traffic from Windows applications.
 
 Review the source and the imported configuration before trusting the project with sensitive traffic.
@@ -138,7 +141,15 @@ Unit tests do not require root access or a network connection. Integration tests
 sudo PROTON_VPN_TUI_E2E=1 go test -tags=integration ./...
 ```
 
-Real-device verification is still needed for all Linux and WSL2 variants, especially tunnel recovery, DNS restoration, crash cleanup, and the experimental Proton API flow. Bug reports and focused pull requests are welcome; please do not include credentials, tokens, private keys, or unredacted WireGuard configurations in issues.
+## Contributing
+
+Real-device verification is still needed for all Linux and WSL2 variants, especially tunnel recovery, DNS restoration, crash cleanup, and the experimental Proton API flow. Bug reports and focused pull requests are welcome.
+
+Please:
+
+- run `make test` and `make lint` before opening a pull request;
+- include your distribution, kernel version, and `pvpn doctor` output in bug reports;
+- **never** include credentials, tokens, private keys, or unredacted WireGuard configurations in issues or pull requests.
 
 ## License
 
