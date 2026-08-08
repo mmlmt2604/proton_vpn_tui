@@ -16,7 +16,10 @@ type Engine interface {
 }
 
 func CheckUID(peerUID, allowedUID int) error {
-	if peerUID != allowedUID {
+	// Root is always allowed to recover or stop a helper originally started
+	// for an unprivileged user. No non-root UID gains access through this
+	// exception.
+	if peerUID != 0 && peerUID != allowedUID {
 		return errors.New("helper rejected client UID")
 	}
 	return nil
@@ -28,8 +31,10 @@ func ServeConn(conn net.Conn, engine Engine, peerUID, allowedUID int) error {
 		return err
 	}
 	detached := false
+	ownsTunnel := false
+	cleanupRequired := false
 	defer func() {
-		if !detached {
+		if !detached && (ownsTunnel || cleanupRequired) {
 			_ = engine.Down()
 		}
 	}()
@@ -51,11 +56,22 @@ func ServeConn(conn net.Conn, engine Engine, peerUID, allowedUID int) error {
 			if req.Config == nil {
 				resp.OK, resp.Err = false, "missing config"
 			} else if err := engine.Up(*req.Config); err != nil {
+				// A failed Up may have partially mutated privileged networking
+				// state. Retry cleanup on EOF, but do not make a read-only client
+				// an owner merely because it connected.
+				cleanupRequired = true
 				resp.OK, resp.Err = false, err.Error()
+			} else {
+				ownsTunnel = true
+				cleanupRequired = false
 			}
 		case "down", "shutdown":
 			if err := engine.Down(); err != nil {
+				cleanupRequired = true
 				resp.OK, resp.Err = false, err.Error()
+			} else {
+				ownsTunnel = false
+				cleanupRequired = false
 			}
 		case "status":
 			st, err := engine.Status()

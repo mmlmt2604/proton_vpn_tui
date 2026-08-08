@@ -26,6 +26,9 @@ type WireGuardConfig struct {
 }
 
 type Options struct {
+	// Addresses is the preferred multi-address override. Address remains for
+	// compatibility with callers that provide a single custom address.
+	Addresses  []string
 	Address    string
 	DNS        []string
 	AllowedIPs []string
@@ -47,14 +50,29 @@ func BuildConfig(kp pvpncrypto.KeyPair, logical api.LogicalServer, phys api.Phys
 	if phys.EntryIP == "" || phys.X25519PublicKey == "" {
 		return WireGuardConfig{}, errors.New("no online physical server with WireGuard key")
 	}
-	if opts.Address == "" {
-		opts.Address = "10.2.0.2/32"
+	addresses := append([]string(nil), opts.Addresses...)
+	defaultIPv6 := len(addresses) == 0 && opts.Address == "" && logical.Features&api.FeatureIPv6 != 0
+	if len(addresses) == 0 {
+		if opts.Address != "" {
+			addresses = []string{opts.Address}
+		} else {
+			addresses = []string{"10.2.0.2/32"}
+			if defaultIPv6 {
+				addresses = append(addresses, "2a07:b944::2:2/128")
+			}
+		}
 	}
 	if len(opts.DNS) == 0 {
 		opts.DNS = []string{"10.2.0.1"}
+		if defaultIPv6 {
+			opts.DNS = append(opts.DNS, "2a07:b944::2:1")
+		}
 	}
 	if len(opts.AllowedIPs) == 0 {
 		opts.AllowedIPs = []string{"0.0.0.0/0"}
+		if defaultIPv6 {
+			opts.AllowedIPs = append(opts.AllowedIPs, "::/0")
+		}
 	}
 	if opts.Port == 0 {
 		opts.Port = 51820
@@ -67,7 +85,7 @@ func BuildConfig(kp pvpncrypto.KeyPair, logical api.LogicalServer, phys api.Phys
 	}
 	return WireGuardConfig{
 		PrivateKey:          kp.WGPrivateBase64(),
-		Addresses:           []string{opts.Address},
+		Addresses:           addresses,
 		DNS:                 opts.DNS,
 		PeerPublicKey:       phys.X25519PublicKey,
 		Endpoint:            fmt.Sprintf("%s:%d", phys.EntryIP, opts.Port),

@@ -41,15 +41,11 @@ func runHelper(args []string, out io.Writer) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	engine := vpn.NewEngine(env)
-	// A leftover journal means a previous helper died mid-tunnel; clean up.
-	_ = engine.ReconcileStaleState()
-
-	if err := os.MkdirAll(filepath.Dir(*socket), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(helper.EngineLockPath), 0o755); err != nil {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	lock, err := acquireHelperLock(*socket)
+	lock, err := acquireHelperLock(helper.EngineLockPath)
 	if err != nil {
 		if errors.Is(err, errHelperAlreadyRunning) {
 			fmt.Fprintf(out, "pvpn helper already running at %s\n", *socket)
@@ -59,6 +55,19 @@ func runHelper(args []string, out io.Writer) int {
 		return 1
 	}
 	defer lock.Close()
+
+	engine := vpn.NewEngine(env)
+	// Only the process holding the global engine lock may inspect or reconcile
+	// the shared interface, routes, DNS, and recovery journal.
+	if err := engine.ReconcileStaleState(); err != nil {
+		fmt.Fprintln(out, "reconcile stale VPN state:", err)
+		return 1
+	}
+
+	if err := os.MkdirAll(filepath.Dir(*socket), 0o755); err != nil {
+		fmt.Fprintln(out, err)
+		return 1
+	}
 
 	// Holding the lock means any socket file left at this path belongs to a
 	// helper that died without cleaning up; safe to replace.
@@ -114,20 +123,21 @@ func runHelper(args []string, out io.Writer) int {
 	}
 }
 
-// errHelperAlreadyRunning signals that another helper process currently holds
-// the lock for a socket path.
+// errHelperAlreadyRunning signals that another helper process currently owns
+// the machine-wide pvpn engine.
 var errHelperAlreadyRunning = errors.New("helper already running")
 
-// acquireHelperLock takes an exclusive, non-blocking flock on a lock file
-// beside the socket path so at most one helper ever binds a given socket.
+// acquireHelperLock takes an exclusive, non-blocking flock on the fixed global
+// engine lock so alternate socket paths cannot create multiple helpers that
+// mutate the same interface, route tables, DNS state, or recovery journal.
 // Without this, two concurrent `pvpn tui`/`pvpn helper` invocations racing
 // while no helper is up yet can each unlink and rebind the socket, orphaning
 // whichever one loses the race as an unreachable background root process.
 // The lock is released automatically by the kernel when this process's file
 // descriptors close, including on crash, so there is nothing to reconcile on
 // startup.
-func acquireHelperLock(socket string) (*os.File, error) {
-	f, err := os.OpenFile(socket+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+func acquireHelperLock(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

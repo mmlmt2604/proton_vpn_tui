@@ -6,14 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
 	"proton_vpn_tui/internal/api"
 	pvpncrypto "proton_vpn_tui/internal/crypto"
 	"proton_vpn_tui/internal/helper"
-	"proton_vpn_tui/internal/platform"
 	"proton_vpn_tui/internal/profile"
 	"proton_vpn_tui/internal/store"
 	"proton_vpn_tui/internal/vpn"
@@ -259,9 +257,6 @@ func runConnect(args []string, out io.Writer) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	if os.Geteuid() == 0 {
-		return connectDirect(cfg, out)
-	}
 	h, err := helper.Ensure(ctx)
 	if err != nil {
 		fmt.Fprintln(out, err)
@@ -276,26 +271,6 @@ func runConnect(args []string, out io.Writer) int {
 	return 0
 }
 
-func connectDirect(cfg vpn.WireGuardConfig, out io.Writer) int {
-	env, err := platform.Detect(platform.RootFS(), platform.OSExecProbe{})
-	if err == nil {
-		err = platform.UnsupportedError(env)
-	}
-	if err != nil {
-		fmt.Fprintln(out, err)
-		return 1
-	}
-	engine := vpn.NewEngine(env)
-	_ = engine.ReconcileStaleState()
-	if err := engine.Up(cfg); err != nil {
-		fmt.Fprintln(out, err)
-		return 1
-	}
-	st, _ := engine.Status()
-	printStatus(out, st)
-	return 0
-}
-
 func runDisconnect(args []string, out io.Writer) int {
 	fsFlag := flag.NewFlagSet("disconnect", flag.ContinueOnError)
 	fsFlag.SetOutput(io.Discard)
@@ -304,20 +279,6 @@ func runDisconnect(args []string, out io.Writer) int {
 		return 2
 	}
 	ctx := context.Background()
-	if os.Geteuid() == 0 {
-		env, err := platform.Detect(platform.RootFS(), platform.OSExecProbe{})
-		if err != nil {
-			fmt.Fprintln(out, err)
-			return 1
-		}
-		engine := vpn.NewEngine(env)
-		if err := engine.Down(); err != nil {
-			fmt.Fprintln(out, err)
-			return 1
-		}
-		fmt.Fprintln(out, "disconnected")
-		return 0
-	}
 	h, err := helper.Dial(ctx)
 	if err != nil {
 		fmt.Fprintln(out, "nothing to disconnect:", err)

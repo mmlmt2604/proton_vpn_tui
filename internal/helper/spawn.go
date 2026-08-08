@@ -20,6 +20,8 @@ func SocketPath() string {
 	return "/run/pvpn/helper.sock"
 }
 
+const EngineLockPath = "/run/pvpn/engine.lock"
+
 // Dial connects to an already-running helper without attempting to spawn one.
 func Dial(ctx context.Context) (*HelperClient, error) {
 	var d net.Dialer
@@ -41,9 +43,7 @@ func Ensure(ctx context.Context) (*HelperClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("sudo", exe, "helper",
-		"--socket", SocketPath(),
-		"--allowed-uid", strconv.Itoa(os.Getuid()))
+	cmd := helperCommand(exe, os.Geteuid(), os.Getuid())
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
@@ -55,6 +55,16 @@ func Ensure(ctx context.Context) (*HelperClient, error) {
 	go func() { exited <- cmd.Wait() }()
 
 	return waitForHelper(ctx, time.Now().Add(60*time.Second), exited, Dial)
+}
+
+func helperCommand(exe string, euid, uid int) *exec.Cmd {
+	args := []string{exe, "helper",
+		"--socket", SocketPath(),
+		"--allowed-uid", strconv.Itoa(uid)}
+	if euid == 0 {
+		return exec.Command(args[0], args[1:]...)
+	}
+	return exec.Command("sudo", args...)
 }
 
 func waitForHelper(

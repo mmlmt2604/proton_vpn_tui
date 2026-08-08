@@ -87,11 +87,11 @@ func configureInterface(run Runner, iface string, cfg WireGuardConfig) error {
 	return netcfg.ApplyRoutes(iface, cfg.FwMark, cfg.AllowedIPs)
 }
 
-func teardownInterface(run Runner, iface string, fwmark int, ipv4, ipv6 bool) error {
+func teardownInterface(run Runner, iface string, fwmark int, ipv4, ipv6, leakProtection bool) error {
 	if fwmark == 0 {
 		fwmark = DefaultFwMark
 	}
-	routeErr := netcfg.RestoreRoutes(fwmark, ipv4, ipv6)
+	routeErr := netcfg.RestoreRoutes(iface, fwmark, ipv4, ipv6, leakProtection)
 	out, err := run("ip", "link", "del", "dev", iface)
 	var linkErr error
 	if err != nil && !missingInterfaceState(out) {

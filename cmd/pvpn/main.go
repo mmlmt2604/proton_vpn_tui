@@ -106,11 +106,9 @@ func ensureTUIHelper(ctx context.Context, out io.Writer, ops helperPreflightOps)
 }
 
 type tuiRuntime struct {
-	EUID          func() int
-	Detect        func() (platform.Env, error)
-	NewRootEngine func(platform.Env) *vpn.Engine
-	Preflight     func(context.Context, io.Writer) error
-	Run           func(tui.Deps) error
+	Detect    func() (platform.Env, error)
+	Preflight func(context.Context, io.Writer) error
+	Run       func(tui.Deps) error
 }
 
 const tuiExitCleanupTimeout = 5 * time.Second
@@ -156,14 +154,8 @@ func cleanupTUIOnExit(app tuiExitModel, timeout time.Duration) {
 
 func productionTUIRuntime() tuiRuntime {
 	return tuiRuntime{
-		EUID: func() int { return os.Geteuid() },
 		Detect: func() (platform.Env, error) {
 			return platform.Detect(platform.RootFS(), platform.OSExecProbe{})
-		},
-		NewRootEngine: func(env platform.Env) *vpn.Engine {
-			engine := vpn.NewEngine(env)
-			_ = engine.ReconcileStaleState()
-			return engine
 		},
 		Preflight: func(ctx context.Context, out io.Writer) error {
 			return ensureTUIHelper(ctx, out, helperPreflightOps{
@@ -199,12 +191,9 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	isRoot := runtime.EUID() == 0
-	if !isRoot {
-		if err := runtime.Preflight(context.Background(), out); err != nil {
-			fmt.Fprintln(out, err)
-			return 1
-		}
+	if err := runtime.Preflight(context.Background(), out); err != nil {
+		fmt.Fprintln(out, err)
+		return 1
 	}
 	st := store.Open()
 	profiles := profile.NewStore(profileStoreDir())
@@ -240,18 +229,7 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 	deps.SaveProfile = func(_ context.Context, imported profile.Profile) (profile.Profile, error) {
 		return profiles.Save(imported)
 	}
-	var rootEngine *vpn.Engine
-	if isRoot {
-		rootEngine = runtime.NewRootEngine(env)
-	}
 	bringUp := func(ctx context.Context, cfg vpn.WireGuardConfig) (vpn.ConnectionStatus, error) {
-		if rootEngine != nil {
-			return bringUpTunnel(ctx, cfg, tunnelOps{
-				status: func(context.Context) (vpn.ConnectionStatus, error) { return rootEngine.Status() },
-				down:   func(context.Context) error { return rootEngine.Down() },
-				up:     func(_ context.Context, cfg vpn.WireGuardConfig) error { return rootEngine.Up(cfg) },
-			})
-		}
 		h, err := helper.Dial(ctx)
 		if err != nil {
 			return vpn.ConnectionStatus{}, err
@@ -268,9 +246,6 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 		return exec.Command(name, args...).Start()
 	})
 	deps.Disconnect = func(ctx context.Context) error {
-		if rootEngine != nil {
-			return rootEngine.Down()
-		}
 		h, err := helper.Dial(ctx)
 		if err != nil {
 			return err
@@ -278,9 +253,6 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 		return disconnectOwnedTunnel(ctx, h)
 	}
 	deps.Status = func(ctx context.Context) (vpn.ConnectionStatus, error) {
-		if rootEngine != nil {
-			return rootEngine.Status()
-		}
 		h, err := helper.Dial(ctx)
 		if err != nil {
 			return vpn.ConnectionStatus{}, err

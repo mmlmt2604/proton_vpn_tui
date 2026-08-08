@@ -31,9 +31,12 @@ func TestApplyRoutes_RunsPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"ip -4 route add default dev pvpn0 table 51820",
+		"ip -4 route add unreachable default table 51820 metric 42760",
 		"ip -4 rule add not fwmark 51820 table 51820 pref 5210",
 		"ip -4 rule add table main suppress_prefixlength 0 pref 5200",
+		"ip -4 route add default dev pvpn0 table 51820",
+		"ip -6 rule add unreachable pref 5210",
+		"ip -6 rule add table main suppress_prefixlength 0 pref 5200",
 	}
 	if len(*log) != len(want) {
 		t.Fatalf("got %q", *log)

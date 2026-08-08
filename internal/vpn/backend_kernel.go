@@ -8,11 +8,12 @@ import (
 
 // kernelBackend drives the in-kernel WireGuard module through `ip` and `wg`.
 type kernelBackend struct {
-	run    Runner
-	iface  string
-	fwmark int
-	ipv4   bool
-	ipv6   bool
+	run            Runner
+	iface          string
+	fwmark         int
+	ipv4           bool
+	ipv6           bool
+	leakProtection bool
 }
 
 func newKernelBackend(run Runner) *kernelBackend {
@@ -26,7 +27,7 @@ func (b *kernelBackend) Name() string { return "kernel" }
 
 func (b *kernelBackend) Up(cfg WireGuardConfig) error {
 	ipv4, ipv6 := netcfg.RouteFamilies(cfg.AllowedIPs)
-	b.SetCleanupConfig(cfg.FwMark, ipv4, ipv6)
+	b.SetCleanupConfig(cfg.FwMark, ipv4, ipv6, true)
 	// Load the module when it exists but is not yet loaded; ignore failure
 	// since it may be built in or auto-loaded by the link add below.
 	_, _ = b.run("modprobe", "wireguard")
@@ -45,11 +46,11 @@ func (b *kernelBackend) Up(cfg WireGuardConfig) error {
 }
 
 func (b *kernelBackend) Down() error {
-	return teardownInterface(b.run, b.iface, b.fwmark, b.ipv4, b.ipv6)
+	return teardownInterface(b.run, b.iface, b.fwmark, b.ipv4, b.ipv6, b.leakProtection)
 }
 
-func (b *kernelBackend) SetCleanupConfig(fwmark int, ipv4, ipv6 bool) {
-	b.fwmark, b.ipv4, b.ipv6 = fwmark, ipv4, ipv6
+func (b *kernelBackend) SetCleanupConfig(fwmark int, ipv4, ipv6, leakProtection bool) {
+	b.fwmark, b.ipv4, b.ipv6, b.leakProtection = fwmark, ipv4, ipv6, leakProtection
 }
 
 func (b *kernelBackend) Stats() (int64, int64, time.Time, error) {

@@ -54,8 +54,8 @@ func TestUp_WritesVersionedSecretFreeRecoveryBeforeMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, ok := b.recoveryAtUp["version"].(float64)
-	if !ok || int(version) != 1 {
-		t.Fatalf("journal version at backend Up = %#v, want 1", b.recoveryAtUp["version"])
+	if !ok || int(version) != recoveryJournalVersion {
+		t.Fatalf("journal version at backend Up = %#v, want %d", b.recoveryAtUp["version"], recoveryJournalVersion)
 	}
 	mark, ok := b.recoveryAtUp["fwmark"].(float64)
 	if !ok || int(mark) != cfg.FwMark {
@@ -66,6 +66,9 @@ func TestUp_WritesVersionedSecretFreeRecoveryBeforeMutation(t *testing.T) {
 	}
 	if b.recoveryAtUp["dns_intended"] != true || b.recoveryAtUp["dns_applied"] != false {
 		t.Fatalf("journal DNS state before backend mutation = %#v", b.recoveryAtUp)
+	}
+	if b.recoveryAtUp["leak_protection"] != true {
+		t.Fatalf("journal leak protection state = %#v, want true", b.recoveryAtUp)
 	}
 
 	data, err := os.ReadFile(journal)
@@ -103,7 +106,7 @@ func TestReconcile_UsesRecordedCustomMarkFamiliesAndDNSIntent(t *testing.T) {
 	if err := restarted.ReconcileStaleState(); err != nil {
 		t.Fatal(err)
 	}
-	if restartedBackend.fwmark != cfg.FwMark || !restartedBackend.ipv4 || restartedBackend.ipv6 {
+	if restartedBackend.fwmark != cfg.FwMark || !restartedBackend.ipv4 || restartedBackend.ipv6 || !restartedBackend.leakProtection {
 		t.Fatalf("restart cleanup config = mark %d families %v/%v", restartedBackend.fwmark, restartedBackend.ipv4, restartedBackend.ipv6)
 	}
 	if restartedDNS.restoreCalls != 0 {
@@ -111,6 +114,65 @@ func TestReconcile_UsesRecordedCustomMarkFamiliesAndDNSIntent(t *testing.T) {
 	}
 	if _, err := os.Stat(journal); !os.IsNotExist(err) {
 		t.Fatalf("journal remains: %v", err)
+	}
+}
+
+func TestUp_SelectsFreeRoutingTableBeforeMutation(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "state.json")
+	b := &fakeBackend{}
+	e := NewEngineWithDeps(b, okDNS{}, journal)
+	e.routeTable = func(start int) (int, error) {
+		if start != 51820 {
+			t.Fatalf("selector start = %d, want 51820", start)
+		}
+		return 51823, nil
+	}
+
+	if err := e.Up(WireGuardConfig{FwMark: 51820, AllowedIPs: []string{"0.0.0.0/0"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b.upCalls != 1 || b.lastUp.FwMark != 51823 {
+		t.Fatalf("backend Up calls/config = %d/%#v, want selected table 51823", b.upCalls, b.lastUp)
+	}
+	data, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"fwmark":51823`) {
+		t.Fatalf("journal does not record selected table: %s", data)
+	}
+}
+
+func TestUp_RoutingTableSelectionFailureDoesNotMutateBackendOrJournal(t *testing.T) {
+	wantErr := errors.New("cannot inspect routes")
+	journal := filepath.Join(t.TempDir(), "state.json")
+	b := &fakeBackend{}
+	e := NewEngineWithDeps(b, okDNS{}, journal)
+	e.routeTable = func(int) (int, error) { return 0, wantErr }
+
+	if err := e.Up(WireGuardConfig{}); !errors.Is(err, wantErr) {
+		t.Fatalf("Up error = %v, want %v", err, wantErr)
+	}
+	if b.upCalls != 0 {
+		t.Fatalf("backend Up calls = %d, want 0", b.upCalls)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("journal created after selector failure: %v", err)
+	}
+}
+
+func TestReconcile_VersionOneJournalUsesLegacyExactCleanup(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(journal, []byte(`{"version":1,"fwmark":53000,"ipv4":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := &cleanupAwareBackend{}
+	e := NewEngineWithDeps(b, &fakeDNS{}, journal)
+	if err := e.ReconcileStaleState(); err != nil {
+		t.Fatal(err)
+	}
+	if b.fwmark != 53000 || !b.ipv4 || b.ipv6 || b.leakProtection {
+		t.Fatalf("v1 cleanup config = mark %d families %v/%v leak=%v", b.fwmark, b.ipv4, b.ipv6, b.leakProtection)
 	}
 }
 
@@ -243,6 +305,8 @@ func TestReconcile_CleansJournal(t *testing.T) {
 }
 
 type fakeBackend struct {
+	upCalls    int
+	lastUp     WireGuardConfig
 	down       bool
 	downCalls  int
 	downErr    error
@@ -250,7 +314,11 @@ type fakeBackend struct {
 	statsErr   error
 }
 
-func (f *fakeBackend) Up(WireGuardConfig) error { return nil }
+func (f *fakeBackend) Up(cfg WireGuardConfig) error {
+	f.upCalls++
+	f.lastUp = cfg
+	return nil
+}
 func (f *fakeBackend) Down() error {
 	f.down = true
 	f.downCalls++
@@ -264,12 +332,13 @@ func (f *fakeBackend) Name() string { return "fake" }
 
 type cleanupAwareBackend struct {
 	fakeBackend
-	fwmark     int
-	ipv4, ipv6 bool
+	fwmark         int
+	ipv4, ipv6     bool
+	leakProtection bool
 }
 
-func (b *cleanupAwareBackend) SetCleanupConfig(fwmark int, ipv4, ipv6 bool) {
-	b.fwmark, b.ipv4, b.ipv6 = fwmark, ipv4, ipv6
+func (b *cleanupAwareBackend) SetCleanupConfig(fwmark int, ipv4, ipv6, leakProtection bool) {
+	b.fwmark, b.ipv4, b.ipv6, b.leakProtection = fwmark, ipv4, ipv6, leakProtection
 }
 
 type journalObservingBackend struct {

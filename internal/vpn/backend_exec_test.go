@@ -80,9 +80,12 @@ func TestKernelBackend_UpSequence(t *testing.T) {
 		"wg setconf pvpn0 ",
 		"ip -4 address add 10.2.0.2/32 dev pvpn0",
 		"ip link set mtu 1420 up dev pvpn0",
-		"ip -4 route add default dev pvpn0 table 51820",
+		"ip -4 route add unreachable default table 51820 metric 42760",
 		"ip -4 rule add not fwmark 51820 table 51820 pref 5210",
 		"ip -4 rule add table main suppress_prefixlength 0 pref 5200",
+		"ip -4 route add default dev pvpn0 table 51820",
+		"ip -6 rule add unreachable pref 5210",
+		"ip -6 rule add table main suppress_prefixlength 0 pref 5200",
 	}
 	if len(log) != len(want) {
 		t.Fatalf("got %d commands %q, want %d", len(log), log, len(want))
@@ -112,12 +115,14 @@ func TestKernelBackend_DualStack(t *testing.T) {
 		"ip -4 address add 10.2.0.2/32 dev pvpn0",
 		"ip -6 address add 2a07:b944::2/128 dev pvpn0",
 		"ip link set mtu 1420 up dev pvpn0",
-		"ip -4 route add default dev pvpn0 table 51820",
+		"ip -4 route add unreachable default table 51820 metric 42760",
 		"ip -4 rule add not fwmark 51820 table 51820 pref 5210",
 		"ip -4 rule add table main suppress_prefixlength 0 pref 5200",
-		"ip -6 route add default dev pvpn0 table 51820",
+		"ip -4 route add default dev pvpn0 table 51820",
+		"ip -6 route add unreachable default table 51820 metric 42760",
 		"ip -6 rule add not fwmark 51820 table 51820 pref 5210",
 		"ip -6 rule add table main suppress_prefixlength 0 pref 5200",
+		"ip -6 route add default dev pvpn0 table 51820",
 	}
 	if len(log) != len(want) {
 		t.Fatalf("got %d commands %q, want %d", len(log), log, len(want))
@@ -165,17 +170,19 @@ func TestBackend_DownRestoresRoutesAndDeletesLink(t *testing.T) {
 	var log []string
 	stubNetcfg(t, &log, nil)
 	b := newKernelBackend(fakeRunner(&log, nil))
-	b.SetCleanupConfig(51820, true, true)
+	b.SetCleanupConfig(51820, true, true, true)
 	if err := b.Down(); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"ip -4 rule del not fwmark 51820 table 51820 pref 5210",
+		"ip -4 route del default dev pvpn0 table 51820",
 		"ip -4 rule del table main suppress_prefixlength 0 pref 5200",
-		"ip -4 route flush table 51820",
-		"ip -6 rule del not fwmark 51820 table 51820 pref 5210",
+		"ip -4 rule del not fwmark 51820 table 51820 pref 5210",
+		"ip -4 route del unreachable default table 51820 metric 42760",
+		"ip -6 route del default dev pvpn0 table 51820",
 		"ip -6 rule del table main suppress_prefixlength 0 pref 5200",
-		"ip -6 route flush table 51820",
+		"ip -6 rule del not fwmark 51820 table 51820 pref 5210",
+		"ip -6 route del unreachable default table 51820 metric 42760",
 		"ip link del dev pvpn0",
 	}
 	if len(log) != len(want) {
@@ -198,13 +205,13 @@ func TestBackend_DownTreatsMissingRoutesAndInterfaceAsIdempotent(t *testing.T) {
 		log = append(log, name+" "+strings.Join(args, " "))
 		return []byte(`Cannot find device "pvpn0"`), missingErr
 	})
-	b.SetCleanupConfig(51820, true, true)
+	b.SetCleanupConfig(51820, true, true, true)
 
 	if err := b.Down(); err != nil {
 		t.Fatalf("Down missing-state error = %v, want nil", err)
 	}
-	if len(log) != 7 {
-		t.Fatalf("cleanup calls = %d, want 7: %q", len(log), log)
+	if len(log) != 9 {
+		t.Fatalf("cleanup calls = %d, want 9: %q", len(log), log)
 	}
 }
 
@@ -223,14 +230,14 @@ func TestBackend_DownJoinsRouteAndLinkErrorsAfterAllAttempts(t *testing.T) {
 		log = append(log, name+" "+strings.Join(args, " "))
 		return []byte("operation not permitted"), linkErr
 	})
-	b.SetCleanupConfig(51820, true, true)
+	b.SetCleanupConfig(51820, true, true, true)
 
 	err := b.Down()
 	if !errors.Is(err, routeErr) || !errors.Is(err, linkErr) {
 		t.Fatalf("Down error = %v, want joined route and link errors", err)
 	}
-	if len(log) != 7 {
-		t.Fatalf("cleanup calls = %d, want 7: %q", len(log), log)
+	if len(log) != 9 {
+		t.Fatalf("cleanup calls = %d, want 9: %q", len(log), log)
 	}
 }
 
@@ -239,8 +246,11 @@ func TestEngine_PartialUpCleanupMissingInterfaceConverges(t *testing.T) {
 	missingErr := errors.New("exit status 2")
 	var log []string
 	stubNetcfgResponses(t, &log, func(cmd string) ([]byte, error) {
-		if strings.Contains(cmd, "route add default") {
+		if strings.Contains(cmd, "route add default dev") {
 			return []byte("route rejected"), applyErr
+		}
+		if strings.Contains(cmd, " add ") {
+			return nil, nil
 		}
 		return []byte("RTNETLINK answers: No such file or directory"), missingErr
 	})
@@ -287,9 +297,11 @@ func TestEngine_PartialUpGenuineCleanupFailureRetainsRecoveryState(t *testing.T)
 	var log []string
 	stubNetcfgResponses(t, &log, func(cmd string) ([]byte, error) {
 		switch {
-		case strings.Contains(cmd, "route add default"):
+		case strings.Contains(cmd, "route add default dev"):
 			return []byte("route rejected"), applyErr
-		case cmd == "ip -4 rule del not fwmark 51820 table 51820 pref 5210":
+		case strings.Contains(cmd, " add "):
+			return nil, nil
+		case cmd == "ip -4 route del default dev pvpn0 table 51820":
 			return []byte("operation not permitted"), cleanupErr
 		default:
 			return []byte("RTNETLINK answers: No such file or directory"), missingErr

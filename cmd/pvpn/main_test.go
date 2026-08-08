@@ -161,7 +161,6 @@ func supportedTestEnv() platform.Env {
 func TestRunTuiRunsPreflightBeforeProgram(t *testing.T) {
 	var calls []string
 	runtime := tuiRuntime{
-		EUID: func() int { return 1000 },
 		Detect: func() (platform.Env, error) {
 			calls = append(calls, "detect")
 			return supportedTestEnv(), nil
@@ -189,7 +188,6 @@ func TestRunTuiPreflightFailurePreventsProgram(t *testing.T) {
 	runCalled := false
 	var out bytes.Buffer
 	runtime := tuiRuntime{
-		EUID:   func() int { return 1000 },
 		Detect: func() (platform.Env, error) { return supportedTestEnv(), nil },
 		Preflight: func(context.Context, io.Writer) error {
 			return wantErr
@@ -216,7 +214,6 @@ func TestRunTuiUnsupportedPreventsPreflightAndProgram(t *testing.T) {
 	runCalled := false
 	var out bytes.Buffer
 	runtime := tuiRuntime{
-		EUID: func() int { return 1000 },
 		Detect: func() (platform.Env, error) {
 			return platform.Env{Kind: platform.EnvWSL1}, nil
 		},
@@ -241,17 +238,12 @@ func TestRunTuiUnsupportedPreventsPreflightAndProgram(t *testing.T) {
 	}
 }
 
-func TestRunTuiRootSkipsPreflight(t *testing.T) {
+func TestRunTuiAlwaysUsesHelperPreflight(t *testing.T) {
 	var calls []string
 	runtime := tuiRuntime{
-		EUID: func() int { return 0 },
 		Detect: func() (platform.Env, error) {
 			calls = append(calls, "detect")
 			return supportedTestEnv(), nil
-		},
-		NewRootEngine: func(platform.Env) *vpn.Engine {
-			calls = append(calls, "root-engine")
-			return vpn.NewEngineWithDeps(nil, nil, filepath.Join(t.TempDir(), "state.json"))
 		},
 		Preflight: func(context.Context, io.Writer) error {
 			calls = append(calls, "preflight")
@@ -266,8 +258,8 @@ func TestRunTuiRootSkipsPreflight(t *testing.T) {
 	if code := runTuiWithRuntime(nil, &bytes.Buffer{}, runtime); code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
-	if got := strings.Join(calls, ","); got != "detect,root-engine,run" {
-		t.Fatalf("calls = %q, want detect,root-engine,run", got)
+	if got := strings.Join(calls, ","); got != "detect,preflight,run" {
+		t.Fatalf("calls = %q, want detect,preflight,run", got)
 	}
 }
 

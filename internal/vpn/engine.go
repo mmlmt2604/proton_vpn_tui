@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"proton_vpn_tui/internal/platform"
@@ -42,50 +43,75 @@ type ConnectionStatus struct {
 }
 
 type Engine struct {
-	backend  Backend
-	dns      netcfg.DNSStrategy
-	journal  string
-	recovery recoveryJournal
-	state    ConnectionStatus
+	mu         sync.Mutex
+	backend    Backend
+	dns        netcfg.DNSStrategy
+	journal    string
+	routeTable func(int) (int, error)
+	recovery   recoveryJournal
+	state      ConnectionStatus
 }
 
-const recoveryJournalVersion = 1
+const recoveryJournalVersion = 2
 
 type recoveryJournal struct {
-	Version     int    `json:"version"`
-	Step        string `json:"step"`
-	FwMark      int    `json:"fwmark"`
-	IPv4        bool   `json:"ipv4"`
-	IPv6        bool   `json:"ipv6"`
-	DNSIntended bool   `json:"dns_intended"`
-	DNSApplied  bool   `json:"dns_applied"`
+	Version        int    `json:"version"`
+	Step           string `json:"step"`
+	FwMark         int    `json:"fwmark"`
+	IPv4           bool   `json:"ipv4"`
+	IPv6           bool   `json:"ipv6"`
+	LeakProtection bool   `json:"leak_protection"`
+	DNSIntended    bool   `json:"dns_intended"`
+	DNSApplied     bool   `json:"dns_applied"`
 }
 
 type cleanupConfigurer interface {
-	SetCleanupConfig(fwmark int, ipv4, ipv6 bool)
+	SetCleanupConfig(fwmark int, ipv4, ipv6, leakProtection bool)
 }
 
 func NewEngine(env platform.Env) *Engine {
 	b, _ := SelectBackend(env)
-	return NewEngineWithDeps(b, netcfg.SelectDNS(env), "/run/pvpn/state.json")
+	e := NewEngineWithDeps(b, netcfg.SelectDNS(env), "/run/pvpn/state.json")
+	e.routeTable = netcfg.SelectRoutingTable
+	return e
 }
 
 func NewEngineWithDeps(backend Backend, dns netcfg.DNSStrategy, journal string) *Engine {
-	return &Engine{backend: backend, dns: dns, journal: journal, state: ConnectionStatus{State: StateDisconnected}}
+	return &Engine{
+		backend: backend,
+		dns:     dns,
+		journal: journal,
+		routeTable: func(start int) (int, error) {
+			return start, nil
+		},
+		state: ConnectionStatus{State: StateDisconnected},
+	}
 }
 
 func (e *Engine) Up(cfg WireGuardConfig) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	if cfg.FwMark == 0 {
 		cfg.FwMark = DefaultFwMark
 	}
+	selectedTable, err := e.routeTable(cfg.FwMark)
+	if err != nil {
+		selectionErr := fmt.Errorf("select routing table: %w", err)
+		e.state.State = StateError
+		e.state.Err = selectionErr.Error()
+		return selectionErr
+	}
+	cfg.FwMark = selectedTable
 	ipv4, ipv6 := netcfg.RouteFamilies(cfg.AllowedIPs)
 	e.recovery = recoveryJournal{
-		Version:     recoveryJournalVersion,
-		Step:        "starting",
-		FwMark:      cfg.FwMark,
-		IPv4:        ipv4,
-		IPv6:        ipv6,
-		DNSIntended: len(cfg.DNS) > 0,
+		Version:        recoveryJournalVersion,
+		Step:           "starting",
+		FwMark:         cfg.FwMark,
+		IPv4:           ipv4,
+		IPv6:           ipv6,
+		LeakProtection: true,
+		DNSIntended:    len(cfg.DNS) > 0,
 	}
 	e.configureBackendCleanup()
 	e.state.State = StateConnecting
@@ -134,6 +160,12 @@ func (e *Engine) Up(cfg WireGuardConfig) error {
 }
 
 func (e *Engine) Down() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.downLocked()
+}
+
+func (e *Engine) downLocked() error {
 	if e.state.State == StateDisconnected {
 		if _, err := os.Stat(e.journal); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -173,6 +205,9 @@ func (e *Engine) Down() error {
 }
 
 func (e *Engine) Status() (ConnectionStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	if e.state.State != StateConnected {
 		return e.state, nil
 	}
@@ -187,15 +222,18 @@ func (e *Engine) Status() (ConnectionStatus, error) {
 }
 
 func (e *Engine) ReconcileStaleState() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	if _, err := os.Stat(e.journal); os.IsNotExist(err) {
 		return nil
 	}
-	return e.Down()
+	return e.downLocked()
 }
 
 func (e *Engine) configureBackendCleanup() {
 	if configurable, ok := e.backend.(cleanupConfigurer); ok {
-		configurable.SetCleanupConfig(e.recovery.FwMark, e.recovery.IPv4, e.recovery.IPv6)
+		configurable.SetCleanupConfig(e.recovery.FwMark, e.recovery.IPv4, e.recovery.IPv6, e.recovery.LeakProtection)
 	}
 }
 
@@ -229,7 +267,7 @@ func (e *Engine) recoveryForCleanup() (recoveryJournal, error) {
 	if version.Version == 0 {
 		return legacyRecoveryJournal(), nil
 	}
-	if version.Version != recoveryJournalVersion {
+	if version.Version != 1 && version.Version != recoveryJournalVersion {
 		return legacyRecoveryJournal(), fmt.Errorf("unsupported recovery journal version %d", version.Version)
 	}
 	var recovery recoveryJournal

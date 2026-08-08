@@ -7,7 +7,7 @@ An experimental terminal interface for using Proton VPN on Linux and WSL2, writt
 
 The safest and recommended workflow is to import a WireGuard configuration generated on the Proton VPN website. This does not require entering your Proton Account password into `pvpn`.
 
-The project is under active development. It has no kill switch, has not completed real-world testing on every supported environment, and should not yet be treated as a replacement for an official VPN client. Use it at your own risk.
+The project is under active development. Its route-based leak protection has not completed real-world testing on every supported environment, and it should not yet be treated as a replacement for an official VPN client. Use it at your own risk.
 
 ## Features
 
@@ -15,6 +15,7 @@ The project is under active development. It has no kill switch, has not complete
 - Import of standard Proton VPN WireGuard configurations
 - Kernel WireGuard support with a `wireguard-go` fallback
 - IPv4 and IPv6 policy routing
+- Route-based kill switch that fails closed if the tunnel interface disappears
 - DNS configuration through `systemd-resolved` or a managed `resolv.conf` fallback
 - Connection statistics and DNS-route diagnostics
 - Privileged helper so the TUI itself can run as your normal user
@@ -107,10 +108,10 @@ This mode communicates with undocumented Proton VPN API endpoints and presents a
 
 ## Security and privacy considerations
 
-- **No kill switch:** if the tunnel fails, traffic can fall back to the normal network route.
+- **Kill-switch scope:** while a tunnel is active, policy routing retains an unreachable fallback if the WireGuard interface disappears. An intentional disconnect removes those rules; this is not an always-on kill switch across reboots or before the first connection.
 - **Profile secrets:** imported profiles contain a WireGuard private key. They are stored in `~/.config/pvpn/profiles/` (or `$XDG_CONFIG_HOME/pvpn/profiles/`) with directory mode `0700` and file mode `0600`.
 - **API credentials:** experimental API sessions and the WireGuard key seed are stored as `0600` plaintext files under `~/.config/pvpn/`. The project does not currently use an operating-system keyring.
-- **Split address families:** IPv4 and IPv6 are routed independently. If an imported profile omits `0.0.0.0/0` or `::/0`, traffic for that address family is not tunneled.
+- **Split address families:** IPv4 and IPv6 are routed independently. If an imported full-tunnel profile omits `0.0.0.0/0` or `::/0`, the omitted family is blocked while connected instead of falling back to the physical default route. API-generated configurations use both families when the selected server advertises IPv6 support.
 - **DNS checks are diagnostic:** an inability to inspect resolver ownership or routes is reported as inconclusive; it is not proof that DNS is safe.
 - **WSL2 scope:** the tunnel covers traffic originating inside that WSL distribution, not traffic from Windows applications.
 
@@ -120,7 +121,7 @@ Review the source and the imported configuration before trusting the project wit
 
 `pvpn` creates a `pvpn0` WireGuard interface and configures wg-quick-style policy routes. It prefers the in-kernel WireGuard implementation and falls back to `wireguard-go`. DNS is applied with `resolvectl` on systemd-resolved hosts or by temporarily managing `resolv.conf` elsewhere.
 
-When `pvpn` is run as a normal user, a small privileged helper listens on `/run/pvpn/helper.sock` (override with `PVPN_HELPER_SOCKET`). The helper validates the connecting user's UID with `SO_PEERCRED`. The tunnel remains active after the CLI exits.
+All tunnel-control commands, including commands launched as root, use one privileged helper that listens on `/run/pvpn/helper.sock` (override with `PVPN_HELPER_SOCKET`). A machine-wide lock at `/run/pvpn/engine.lock` prevents alternate socket paths from creating competing network owners. The helper validates the connecting user's UID with `SO_PEERCRED`, and the tunnel remains active after the CLI exits.
 
 ## Development
 

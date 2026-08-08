@@ -23,7 +23,7 @@ func TestClientClose_DetachesSoTunnelSurvives(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if eng.down {
+	if eng.downCalls != 0 {
 		t.Fatal("routine Close must not tear the tunnel down")
 	}
 }
@@ -43,7 +43,7 @@ func TestClientAbort_ClosesWithoutDetachSoServerRetriesTeardown(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if !eng.down {
+	if eng.downCalls != 1 {
 		t.Fatal("Abort must leave ownership attached so EOF retries Down")
 	}
 }

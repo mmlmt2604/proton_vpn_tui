@@ -40,8 +40,8 @@ func (h *HelperClient) Status(ctx context.Context) (vpn.ConnectionStatus, error)
 	return *resp.Status, nil
 }
 
-// Detach tells the helper to keep the tunnel up after this connection ends;
-// without it the helper tears the tunnel down when the client goes away.
+// Detach tells the helper to transfer any tunnel ownership acquired by this
+// connection to the long-lived helper process.
 func (h *HelperClient) Detach(ctx context.Context) error {
 	_, err := h.call(ctx, Request{Op: "detach"})
 	return err

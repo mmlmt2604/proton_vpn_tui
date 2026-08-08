@@ -75,3 +75,46 @@ func TestBuildConfig_PicksOnlinePhysical(t *testing.T) {
 		t.Fatalf("PersistentKeepalive = %d", cfg.PersistentKeepalive)
 	}
 }
+
+func TestBuildConfig_IPv6CapableServerDefaultsToDualStack(t *testing.T) {
+	kp, _ := pvpncrypto.FromSeed([]byte("0123456789abcdef0123456789abcdef"))
+	logical := api.LogicalServer{
+		Features: api.FeatureIPv6,
+		Servers: []api.PhysicalServer{{
+			EntryIP: "203.0.113.10", X25519PublicKey: "online", Status: 1,
+		}},
+	}
+	cfg, err := BuildConfig(kp, logical, api.PhysicalServer{}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, got := range map[string][]string{
+		"Addresses":  cfg.Addresses,
+		"DNS":        cfg.DNS,
+		"AllowedIPs": cfg.AllowedIPs,
+	} {
+		if len(got) != 2 {
+			t.Fatalf("%s = %q, want dual stack", label, got)
+		}
+	}
+	if cfg.Addresses[1] != "2a07:b944::2:2/128" || cfg.DNS[1] != "2a07:b944::2:1" || cfg.AllowedIPs[1] != "::/0" {
+		t.Fatalf("IPv6 defaults = addresses %q DNS %q allowed %q", cfg.Addresses, cfg.DNS, cfg.AllowedIPs)
+	}
+}
+
+func TestBuildConfig_CustomSingleAddressPreservesLegacyOverride(t *testing.T) {
+	kp, _ := pvpncrypto.FromSeed([]byte("0123456789abcdef0123456789abcdef"))
+	logical := api.LogicalServer{
+		Features: api.FeatureIPv6,
+		Servers: []api.PhysicalServer{{
+			EntryIP: "203.0.113.10", X25519PublicKey: "online", Status: 1,
+		}},
+	}
+	cfg, err := BuildConfig(kp, logical, api.PhysicalServer{}, Options{Address: "10.99.0.2/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Addresses) != 1 || cfg.Addresses[0] != "10.99.0.2/32" || len(cfg.AllowedIPs) != 1 {
+		t.Fatalf("custom override unexpectedly expanded: %#v", cfg)
+	}
+}
