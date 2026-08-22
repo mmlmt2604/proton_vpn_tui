@@ -214,14 +214,10 @@ func pickServer(all []api.LogicalServer, target string, maxTier int) (api.Logica
 }
 
 func buildConnectConfig(ctx context.Context, st store.Store, client *api.Client, target string) (vpn.WireGuardConfig, error) {
-	kp, err := loadKeyPair(st)
+	acct, err := loadVPNAccount(ctx, client)
 	if err != nil {
 		return vpn.WireGuardConfig{}, err
 	}
-	if _, err := client.RegisterKey(ctx, kp); err != nil {
-		return vpn.WireGuardConfig{}, fmt.Errorf("register key: %w", err)
-	}
-	acct, _ := client.VPNAccount(ctx)
 	all, err := client.Logicals(ctx)
 	if err != nil {
 		return vpn.WireGuardConfig{}, err
@@ -229,6 +225,13 @@ func buildConnectConfig(ctx context.Context, st store.Store, client *api.Client,
 	logical, err := pickServer(all, target, acct.MaxTier)
 	if err != nil {
 		return vpn.WireGuardConfig{}, err
+	}
+	kp, err := loadKeyPair(st)
+	if err != nil {
+		return vpn.WireGuardConfig{}, err
+	}
+	if _, err := client.RegisterKey(ctx, kp); err != nil {
+		return vpn.WireGuardConfig{}, fmt.Errorf("register key: %w", err)
 	}
 	return vpn.BuildConfig(kp, logical, api.PhysicalServer{}, vpn.Options{})
 }

@@ -79,6 +79,14 @@ func authedClient(baseURL string, st store.Store) (*api.Client, error) {
 	return api.NewClient(baseURL, sess, func(s api.Session) { _ = st.SaveSession(s) }), nil
 }
 
+func loadVPNAccount(ctx context.Context, client *api.Client) (api.VPNAccount, error) {
+	acct, err := client.VPNAccount(ctx)
+	if err != nil {
+		return api.VPNAccount{}, fmt.Errorf("load VPN account: %w", err)
+	}
+	return acct, nil
+}
+
 type bootstrapHelper interface {
 	Close() error
 }
@@ -216,7 +224,10 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 	deps.SubmitTOTP = client.SubmitTOTP
 	deps.LoadUser = client.User
 	deps.LoadServers = func(ctx context.Context) ([]api.LogicalServer, api.VPNAccount, error) {
-		acct, _ := client.VPNAccount(ctx)
+		acct, err := loadVPNAccount(ctx, client)
+		if err != nil {
+			return nil, api.VPNAccount{}, err
+		}
 		servers, err := client.Logicals(ctx)
 		return servers, acct, err
 	}
@@ -290,7 +301,11 @@ func runServers(args []string, out io.Writer) int {
 		fmt.Fprintln(out, "not logged in")
 		return 1
 	}
-	acct, _ := client.VPNAccount(context.Background())
+	acct, err := loadVPNAccount(context.Background(), client)
+	if err != nil {
+		fmt.Fprintln(out, err)
+		return 1
+	}
 	all, err := client.Logicals(context.Background())
 	if err != nil {
 		fmt.Fprintln(out, err)

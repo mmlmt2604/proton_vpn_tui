@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -37,6 +39,36 @@ func TestProfileDirectoryIsBelowExistingConfigDirectory(t *testing.T) {
 	want := filepath.Join(store.DefaultDir(), "profiles")
 	if got := profileStoreDir(); got != want {
 		t.Fatalf("profileStoreDir() = %q, want %q", got, want)
+	}
+}
+
+func TestRunServersStopsWhenVPNAccountCannotBeLoaded(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := store.Open().SaveSession(api.Session{AccessToken: "token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != api.PathVPN {
+			t.Errorf("unexpected API request %s", r.URL.Path)
+		}
+		http.Error(w, "account unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	var out bytes.Buffer
+	code := runServers([]string{"--base-url", server.URL}, &out)
+
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(out.String(), "load VPN account") {
+		t.Fatalf("output %q does not identify account loading", out.String())
+	}
+	if len(paths) != 1 || paths[0] != api.PathVPN {
+		t.Fatalf("API paths = %v, want only %q", paths, api.PathVPN)
 	}
 }
 
@@ -180,6 +212,40 @@ func TestRunTuiRunsPreflightBeforeProgram(t *testing.T) {
 	}
 	if got := strings.Join(calls, ","); got != "detect,preflight,run" {
 		t.Fatalf("calls = %q, want detect,preflight,run", got)
+	}
+}
+
+func TestTUILoadServersStopsWhenVPNAccountCannotBeLoaded(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != api.PathVPN {
+			t.Errorf("unexpected API request %s", r.URL.Path)
+		}
+		http.Error(w, "account unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	var deps tui.Deps
+	runtime := tuiRuntime{
+		Detect:    func() (platform.Env, error) { return supportedTestEnv(), nil },
+		Preflight: func(context.Context, io.Writer) error { return nil },
+		Run: func(got tui.Deps) error {
+			deps = got
+			return nil
+		},
+	}
+	if code := runTuiWithRuntime([]string{"--base-url", server.URL}, &bytes.Buffer{}, runtime); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+
+	_, _, err := deps.LoadServers(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "load VPN account") {
+		t.Fatalf("error = %v, want contextual account error", err)
+	}
+	if len(paths) != 1 || paths[0] != api.PathVPN {
+		t.Fatalf("API paths = %v, want only %q", paths, api.PathVPN)
 	}
 }
 
