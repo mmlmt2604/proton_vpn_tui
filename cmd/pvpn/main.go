@@ -14,7 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
 
 	"proton_vpn_tui/internal/api"
@@ -43,7 +43,7 @@ func main() {
 
 func run(args []string, out io.Writer) int {
 	if len(args) < 2 {
-		fmt.Fprintln(out, "usage: pvpn <tui|login|servers|genconf|connect|disconnect|status|doctor|helper>")
+		fmt.Fprintln(out, "usage: pvpn <tui|login|servers|genconf|connect|disconnect|status|doctor|helper|protection|storage>")
 		return 2
 	}
 	switch args[1] {
@@ -65,6 +65,10 @@ func run(args []string, out io.Writer) int {
 		return runStatus(args[2:], out)
 	case "helper":
 		return runHelper(args[2:], out)
+	case "protection":
+		return runProtection(args[2:], out)
+	case "storage":
+		return runStorage(args[2:], out)
 	default:
 		fmt.Fprintf(out, "unknown command %q\n", args[1])
 		return 2
@@ -76,7 +80,7 @@ func authedClient(baseURL string, st store.Store) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.NewClient(baseURL, sess, func(s api.Session) { _ = st.SaveSession(s) }), nil
+	return api.NewClient(baseURL, sess, st.SaveSession), nil
 }
 
 func loadVPNAccount(ctx context.Context, client *api.Client) (api.VPNAccount, error) {
@@ -127,7 +131,7 @@ const tuiExitCleanupTimeout = 5 * time.Second
 func runTUIProgram(deps tui.Deps) error {
 	operationCtx, cancelOperations := context.WithCancel(context.Background())
 	deps.OperationContext = operationCtx
-	model, err := tea.NewProgram(tui.NewApp(deps), tea.WithAltScreen()).Run()
+	model, err := tea.NewProgram(tui.NewApp(deps)).Run()
 	// Bubble Tea has restored the terminal at this point. Stop any selection
 	// command still running before reconciling the final tunnel state.
 	cancelOperations()
@@ -205,19 +209,29 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 	}
 	st := store.Open()
 	profiles := profile.NewStore(profileStoreDir())
-	deps := tui.Deps{}
+	backend := store.BackendInfo(st)
+	storageLabel := backend.Backend
+	if backend.Plaintext {
+		storageLabel += " (plaintext files)"
+	} else if backend.LegacyFiles {
+		storageLabel += " (legacy plaintext remains; use pvpn storage migrate)"
+	}
+	deps := tui.Deps{CredentialBackend: storageLabel}
 	var client *api.Client
 	if sess, err := st.LoadSession(); err == nil && sess.AccessToken != "" {
-		client = api.NewClient(*baseURL, sess, func(s api.Session) { _ = st.SaveSession(s) })
+		client = api.NewClient(*baseURL, sess, st.SaveSession)
 		deps.StartLoggedIn = true
 		deps.Username = sess.Username
 	} else {
-		client = api.NewClient(*baseURL, nil, func(s api.Session) { _ = st.SaveSession(s) })
+		client = api.NewClient(*baseURL, nil, st.SaveSession)
 	}
 	deps.Login = func(ctx context.Context, username, password string) (api.LoginResult, error) {
+		if err := store.Check(st); err != nil {
+			return api.LoginResult{}, fmt.Errorf("credential storage: %w", err)
+		}
 		res, err := client.Login(ctx, username, password)
 		if err == nil {
-			_ = st.SaveSession(res.Session)
+			err = st.SaveSession(res.Session)
 		}
 		return res, err
 	}
@@ -298,7 +312,7 @@ func runServers(args []string, out io.Writer) int {
 	}
 	client, err := authedClient(*baseURL, store.Open())
 	if err != nil {
-		fmt.Fprintln(out, "not logged in")
+		fmt.Fprintln(out, "load stored session:", err)
 		return 1
 	}
 	acct, err := loadVPNAccount(context.Background(), client)
@@ -336,7 +350,7 @@ func runGenconf(args []string, out io.Writer) int {
 	st := store.Open()
 	client, err := authedClient(*baseURL, st)
 	if err != nil {
-		fmt.Fprintln(out, "not logged in")
+		fmt.Fprintln(out, "load stored session:", err)
 		return 1
 	}
 	kp, err := loadKeyPair(st)
@@ -374,6 +388,11 @@ func runLogin(args []string, out io.Writer) int {
 		return 2
 	}
 	st := store.Open()
+	if err := store.Check(st); err != nil {
+		fmt.Fprintln(out, "credential storage:", err)
+		fmt.Fprintln(out, "Use a Secret Service keyring, or explicitly select plaintext files with PVPN_SECRET_STORE=file.")
+		return 1
+	}
 	if sess, err := st.LoadSession(); err == nil && sess.AccessToken != "" {
 		fmt.Fprintf(out, "already logged in as %s\n", sess.UID)
 		return 0
@@ -389,7 +408,7 @@ func runLogin(args []string, out io.Writer) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	client := api.NewClient(*baseURL, nil, func(sess api.Session) { _ = st.SaveSession(sess) })
+	client := api.NewClient(*baseURL, nil, st.SaveSession)
 	res, err := client.Login(context.Background(), username, string(passBytes))
 	if err != nil {
 		fmt.Fprintln(out, err)
@@ -438,11 +457,21 @@ func runDoctor(args []string, out io.Writer) int {
 	bin, _ := os.Executable()
 	report := platform.RuntimeReport(env, bin)
 	tools := map[string]bool{}
-	for _, name := range []string{"wg", "wireguard-go", "ip", "resolvectl", "modprobe"} {
+	for _, name := range []string{"wg", "wireguard-go", "ip", "resolvectl", "modprobe", "nft", "systemctl", "busctl", "wslinfo"} {
 		_, err := exec.LookPath(name)
 		tools[name] = err == nil
 	}
 	report["tools"] = tools
+	st := store.Open()
+	report["credential_storage"] = store.BackendInfo(st)
+	if err := store.Check(st); err != nil {
+		report["credential_storage_error"] = err.Error()
+	}
+	report["protection"] = map[string]string{
+		"scope":           "this Linux distribution; Windows host protection is not claimed",
+		"boot_protection": "unverified",
+		"inspect":         "pvpn protection status",
+	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(report); err != nil {

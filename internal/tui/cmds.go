@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/api"
 	"proton_vpn_tui/internal/diag"
 	"proton_vpn_tui/internal/profile"
@@ -27,8 +27,9 @@ func (d Deps) operationContext() (context.Context, context.CancelFunc) {
 type Deps struct {
 	// OperationContext is canceled by the program runner when the TUI exits,
 	// allowing an in-flight connect or disconnect to stop with the UI.
-	OperationContext context.Context
-	StartLoggedIn    bool
+	OperationContext  context.Context
+	StartLoggedIn     bool
+	CredentialBackend string
 	// Username identifies the already-signed-in account when StartLoggedIn is
 	// set; after an in-app login it comes from the login result instead.
 	Username       string
@@ -112,7 +113,7 @@ func (d Deps) statusCmd(epoch uint64) tea.Cmd {
 		defer cancel()
 		st, err := d.Status(ctx)
 		if err != nil {
-			return errMsg{err: err, op: opStatus, epoch: epoch}
+			return errMsg{err: err, status: &st, op: opStatus, epoch: epoch}
 		}
 		return connStatusMsg{st: st, op: opStatus, epoch: epoch}
 	}

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/api"
 	"proton_vpn_tui/internal/profile"
 	"proton_vpn_tui/internal/vpn"
@@ -52,7 +52,7 @@ func TestServerList_EnterConnectsAndShowsDashboard(t *testing.T) {
 	app := NewApp(deps)
 	model, _ := app.Update(serversLoadedMsg{servers: []api.LogicalServer{{Name: "NL#1", ExitCountry: "NL", Status: 1}}})
 	app = model.(App)
-	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := app.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = model.(App)
 	if cmd == nil {
 		t.Fatal("expected connect cmd")
@@ -73,7 +73,7 @@ func TestServerList_EnterConnectsAndShowsDashboard(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected stats tick to be scheduled")
 	}
-	if v := app.View(); !strings.Contains(v, "NL#1") {
+	if v := app.View().Content; !strings.Contains(v, "NL#1") {
 		t.Fatalf("dashboard view = %q", v)
 	}
 }
@@ -90,7 +90,7 @@ func TestDashboard_DisconnectReturnsToServers(t *testing.T) {
 	app := NewApp(deps)
 	model, _ := app.Update(connStatusMsg{st: vpn.ConnectionStatus{State: vpn.StateConnected, Server: "NL#1"}})
 	app = model.(App)
-	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	model, cmd := app.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	app = model.(App)
 	if cmd == nil {
 		t.Fatal("expected disconnect cmd")
@@ -116,7 +116,7 @@ func TestServerList_ConnectErrorClearsConnectingMessage(t *testing.T) {
 	app := NewApp(deps)
 	model, _ := app.Update(serversLoadedMsg{servers: []api.LogicalServer{{Name: "NL#1", Status: 1}}})
 	app = model.(App)
-	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := app.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = model.(App)
 	model, _ = app.Update(cmd())
 	app = model.(App)
@@ -143,7 +143,7 @@ func TestApp_ImportedProfileConnectAndDisconnectReturnsToProfiles(t *testing.T) 
 	})
 	app, _ = updateApp(t, app, profilesLoadedMsg{profiles: []profile.Profile{p}})
 
-	app, cmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, cmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("expected profile connect cmd")
 	}
@@ -155,7 +155,7 @@ func TestApp_ImportedProfileConnectAndDisconnectReturnsToProfiles(t *testing.T) 
 		t.Fatalf("current markers profiles/API = %q/%q", app.profiles.current, app.servers.current)
 	}
 
-	app, cmd = updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	app, cmd = updateApp(t, app, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if cmd == nil {
 		t.Fatal("expected disconnect cmd")
 	}
@@ -177,7 +177,7 @@ func TestApp_ImportedProfileConnectErrorClearsBusyMessage(t *testing.T) {
 		return vpn.ConnectionStatus{}, errors.New("helper not running")
 	}})
 	app, _ = updateApp(t, app, profilesLoadedMsg{profiles: []profile.Profile{p}})
-	app, cmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, cmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, cmd())
 	if app.screen != screenProfiles || len(app.profiles.profiles) != 1 {
 		t.Fatalf("screen=%v profiles=%d", app.screen, len(app.profiles.profiles))
@@ -194,12 +194,12 @@ func TestApp_ProfileConnectCannotBeAbandonedBeforeResult(t *testing.T) {
 	}}
 	app := NewApp(deps)
 	app, _ = updateApp(t, app, profilesLoadedMsg{profiles: []profile.Profile{p}})
-	app, connectCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, connectCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if connectCmd == nil {
 		t.Fatal("expected profile connect cmd")
 	}
 
-	app, methodCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	app, methodCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if methodCmd != nil || app.screen != screenProfiles || !app.connectionPending {
 		t.Fatalf("pending connect was abandoned: cmd=%v screen=%v pending=%v", methodCmd != nil, app.screen, app.connectionPending)
 	}
@@ -214,7 +214,7 @@ func TestApp_ProfileConnectCannotBeAbandonedBeforeResult(t *testing.T) {
 	if !app.connected || app.server != p.Name {
 		t.Fatalf("connection state connected=%v server=%q", app.connected, app.server)
 	}
-	if view := app.View(); !strings.Contains(view, "imported WireGuard profiles") {
+	if view := app.View().Content; !strings.Contains(view, "imported WireGuard profiles") {
 		t.Fatalf("profile connection header mislabeled:\n%s", view)
 	}
 }
@@ -296,7 +296,7 @@ func TestApp_PendingProfileConnectBlocksAbandonAndSecondConnect(t *testing.T) {
 		return vpn.ConnectionStatus{}, errors.New("connect " + got.Name + " failed")
 	}})
 	app, _ = updateApp(t, app, profilesLoadedMsg{profiles: []profile.Profile{a, b}})
-	app, connectA := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, connectA := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if connectA == nil || !app.connectionPending {
 		t.Fatalf("connect A cmd=%v pending=%v", connectA != nil, app.connectionPending)
 	}
@@ -305,15 +305,15 @@ func TestApp_PendingProfileConnectBlocksAbandonAndSecondConnect(t *testing.T) {
 	}
 
 	// Cursor movement is harmless, but no key may abandon the owner or start B.
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyDown})
+	app, _ = updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyDown})
 	if app.profiles.index != 1 {
 		t.Fatalf("cursor movement blocked: index=%d", app.profiles.index)
 	}
-	for _, key := range []tea.KeyMsg{
-		{Type: tea.KeyEnter},
-		{Type: tea.KeyRunes, Runes: []rune("m")},
-		{Type: tea.KeyRunes, Runes: []rune("i")},
-		{Type: tea.KeyEsc},
+	for _, key := range []tea.KeyPressMsg{
+		{Code: tea.KeyEnter},
+		{Code: 'm', Text: "m"},
+		{Code: 'i', Text: "i"},
+		{Code: tea.KeyEsc},
 	} {
 		var cmd tea.Cmd
 		app, cmd = updateApp(t, app, key)
@@ -321,7 +321,7 @@ func TestApp_PendingProfileConnectBlocksAbandonAndSecondConnect(t *testing.T) {
 			t.Fatalf("pending connect allowed %q: cmd=%v screen=%v pending=%v", key.String(), cmd != nil, app.screen, app.connectionPending)
 		}
 	}
-	_, quitCmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, quitCmd := app.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if quitCmd == nil {
 		t.Fatal("pending connect blocked Ctrl+C")
 	}
@@ -336,7 +336,7 @@ func TestApp_PendingProfileConnectBlocksAbandonAndSecondConnect(t *testing.T) {
 	if app.connectionPending || connectCalls != 1 || app.err == nil {
 		t.Fatalf("completion pending=%v calls=%d err=%v", app.connectionPending, connectCalls, app.err)
 	}
-	app, methodCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	app, methodCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if methodCmd == nil {
 		t.Fatal("method navigation stayed blocked after completion")
 	}
@@ -358,16 +358,16 @@ func TestApp_PendingDisconnectBlocksQuitSwitchAndEscape(t *testing.T) {
 			return vpn.ConnectionStatus{State: vpn.StateConnected, Server: "NL#1"}, nil
 		},
 	})
-	app, disconnectCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	app, disconnectCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if disconnectCmd == nil || !app.connectionPending {
 		t.Fatalf("disconnect cmd=%v pending=%v", disconnectCmd != nil, app.connectionPending)
 	}
 	if footer := app.footerView(84); !strings.Contains(footer, "connection operation in progress") || strings.Contains(footer, "switch") {
 		t.Fatalf("pending disconnect footer is unsafe: %q", footer)
 	}
-	for _, key := range []tea.KeyMsg{
-		{Type: tea.KeyRunes, Runes: []rune("s")},
-		{Type: tea.KeyEsc},
+	for _, key := range []tea.KeyPressMsg{
+		{Code: 's', Text: "s"},
+		{Code: tea.KeyEsc},
 	} {
 		var cmd tea.Cmd
 		app, cmd = updateApp(t, app, key)
@@ -375,7 +375,7 @@ func TestApp_PendingDisconnectBlocksQuitSwitchAndEscape(t *testing.T) {
 			t.Fatalf("pending disconnect allowed %q: cmd=%v screen=%v pending=%v", key.String(), cmd != nil, app.screen, app.connectionPending)
 		}
 	}
-	_, quitCmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, quitCmd := app.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if quitCmd == nil {
 		t.Fatal("pending disconnect blocked Ctrl+C")
 	}
@@ -390,7 +390,7 @@ func TestApp_PendingDisconnectBlocksQuitSwitchAndEscape(t *testing.T) {
 	if app.connectionPending || disconnectCalls != 1 || app.err == nil {
 		t.Fatalf("completion pending=%v calls=%d err=%v", app.connectionPending, disconnectCalls, app.err)
 	}
-	app, switchCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	app, switchCmd := updateApp(t, app, tea.KeyPressMsg{Code: 's', Text: "s"})
 	if switchCmd == nil {
 		t.Fatal("switch stayed blocked after disconnect completion")
 	}
@@ -408,11 +408,11 @@ func TestApp_FailedAPISwitchReconcilesAuthoritativeConnectedServer(t *testing.T)
 			return vpn.ConnectionStatus{State: vpn.StateConnected, Server: "ACTUAL", Backend: "kernel"}, nil
 		},
 	})
-	app, switchCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	app, switchCmd := updateApp(t, app, tea.KeyPressMsg{Code: 's', Text: "s"})
 	app, _ = updateApp(t, app, switchCmd())
 	app.servers.servers = []api.LogicalServer{{Name: "NL#1", Status: 1}, {Name: "US#1", Status: 1}}
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyDown})
-	app, connectCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyDown})
+	app, connectCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, connectCmd())
 
 	if statusCalls != 1 || app.connectionPending || app.connectionUnknown {
@@ -444,10 +444,10 @@ func TestApp_FailedProfileSwitchReconcilesExistingConnection(t *testing.T) {
 	})
 	app, _ = updateApp(t, app, profilesLoadedMsg{profiles: []profile.Profile{a, b}})
 	app, _ = updateApp(t, app, connStatusMsg{st: vpn.ConnectionStatus{State: vpn.StateConnected, Server: a.Name}})
-	app, switchCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	app, switchCmd := updateApp(t, app, tea.KeyPressMsg{Code: 's', Text: "s"})
 	app, _ = updateApp(t, app, switchCmd())
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyDown})
-	app, connectCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyDown})
+	app, connectCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, connectCmd())
 
 	if statusCalls != 1 || app.screen != screenProfiles || !app.connected || app.server != a.Name {
@@ -466,7 +466,7 @@ func TestApp_FailedDisconnectReconcilesActualDisconnectedState(t *testing.T) {
 			return vpn.ConnectionStatus{State: vpn.StateDisconnected}, nil
 		},
 	})
-	app, disconnectCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	app, disconnectCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	app, _ = updateApp(t, app, disconnectCmd())
 
 	if app.connectionPending || app.connectionUnknown || app.connected || app.server != "" {
@@ -475,8 +475,8 @@ func TestApp_FailedDisconnectReconcilesActualDisconnectedState(t *testing.T) {
 	if app.screen != screenServers || app.servers.current != "" || app.profiles.current != "" {
 		t.Fatalf("screen/markers = %v/%q/%q", app.screen, app.servers.current, app.profiles.current)
 	}
-	if strings.Contains(app.View(), "vpn: connected") {
-		t.Fatalf("failed disconnect left stale green UI:\n%s", app.View())
+	if strings.Contains(app.View().Content, "vpn: connected") {
+		t.Fatalf("failed disconnect left stale green UI:\n%s", app.View().Content)
 	}
 }
 
@@ -492,7 +492,7 @@ func TestApp_ReconciliationFailureMarksConnectionStateUnknown(t *testing.T) {
 			return vpn.ConnectionStatus{}, errors.New("status unavailable")
 		},
 	})
-	app, disconnectCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	app, disconnectCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	app, _ = updateApp(t, app, disconnectCmd())
 
 	if !app.connectionUnknown || app.connectionPending || app.connected || app.server != "" {
@@ -501,12 +501,12 @@ func TestApp_ReconciliationFailureMarksConnectionStateUnknown(t *testing.T) {
 	if app.screen == screenDashboard || app.servers.current != "" || app.profiles.current != "" {
 		t.Fatalf("unsafe screen/markers = %v/%q/%q", app.screen, app.servers.current, app.profiles.current)
 	}
-	view := app.View()
+	view := app.View().Content
 	if !strings.Contains(view, "vpn: state unknown") || strings.Contains(view, "vpn: connected") {
 		t.Fatalf("unknown header is unsafe:\n%s", view)
 	}
 
-	_, quitCmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, quitCmd := app.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if quitCmd == nil {
 		t.Fatal("unknown state did not return quit teardown command")
 	}

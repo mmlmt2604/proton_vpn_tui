@@ -50,7 +50,8 @@ func TestFileStore_Perms0600(t *testing.T) {
 	}
 }
 
-func TestOpen_FallsBackWithoutKeyring(t *testing.T) {
+func TestOpen_ExplicitFilePolicy(t *testing.T) {
+	t.Setenv("PVPN_SECRET_STORE", "file")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := Open()
 	if s == nil {

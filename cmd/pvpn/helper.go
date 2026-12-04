@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"proton_vpn_tui/internal/helper"
 	"proton_vpn_tui/internal/platform"
+	"proton_vpn_tui/internal/protection"
 	"proton_vpn_tui/internal/vpn"
 )
 
@@ -41,7 +43,7 @@ func runHelper(args []string, out io.Writer) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	if err := os.MkdirAll(filepath.Dir(helper.EngineLockPath), 0o755); err != nil {
+	if err := prepareHelperRuntimeDir(filepath.Dir(helper.EngineLockPath)); err != nil {
 		fmt.Fprintln(out, err)
 		return 1
 	}
@@ -56,6 +58,10 @@ func runHelper(args []string, out io.Writer) int {
 	}
 	defer lock.Close()
 
+	if err := protection.New().Restore(context.Background()); err != nil {
+		fmt.Fprintln(out, "restore persistent protection:", err)
+		return 1
+	}
 	engine := vpn.NewEngine(env)
 	// Only the process holding the global engine lock may inspect or reconcile
 	// the shared interface, routes, DNS, and recovery journal.
@@ -123,6 +129,13 @@ func runHelper(args []string, out io.Writer) int {
 	}
 }
 
+func prepareHelperRuntimeDir(path string) error {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o755)
+}
+
 // errHelperAlreadyRunning signals that another helper process currently owns
 // the machine-wide pvpn engine.
 var errHelperAlreadyRunning = errors.New("helper already running")
@@ -162,9 +175,9 @@ func detachFromTerminal() {
 	}
 	defer devnull.Close()
 	fd := int(devnull.Fd())
-	_ = syscall.Dup2(fd, int(os.Stdin.Fd()))
-	_ = syscall.Dup2(fd, int(os.Stdout.Fd()))
-	_ = syscall.Dup2(fd, int(os.Stderr.Fd()))
+	_ = unix.Dup2(fd, int(os.Stdin.Fd()))
+	_ = unix.Dup2(fd, int(os.Stdout.Fd()))
+	_ = unix.Dup2(fd, int(os.Stderr.Fd()))
 }
 
 func defaultAllowedUID() int {

@@ -1,10 +1,12 @@
 package helper
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
 
+	"proton_vpn_tui/internal/protection"
 	"proton_vpn_tui/internal/vpn"
 )
 
@@ -75,10 +77,31 @@ func ServeConn(conn net.Conn, engine Engine, peerUID, allowedUID int) error {
 			}
 		case "status":
 			st, err := engine.Status()
+			resp.Status = &st
+			if err != nil {
+				resp.OK, resp.Err = false, err.Error()
+			}
+		case "protection-enable", "protection-disable", "protection-status":
+			controller, ok := engine.(interface {
+				SetProtection(context.Context, bool) error
+				ProtectionStatus(context.Context) (protection.Status, error)
+			})
+			if !ok {
+				resp.OK, resp.Err = false, "persistent protection is unavailable"
+				break
+			}
+			ctx := context.Background()
+			if req.Op != "protection-status" {
+				if err := controller.SetProtection(ctx, req.Op == "protection-enable"); err != nil {
+					resp.OK, resp.Err = false, err.Error()
+					break
+				}
+			}
+			status, err := controller.ProtectionStatus(ctx)
 			if err != nil {
 				resp.OK, resp.Err = false, err.Error()
 			} else {
-				resp.Status = &st
+				resp.Protection = &status
 			}
 		case "detach":
 			detached = true

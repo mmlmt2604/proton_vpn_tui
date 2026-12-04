@@ -1,12 +1,14 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 type EnvKind string
@@ -20,9 +22,12 @@ const (
 	EnvWSL2  EnvKind = "wsl2"
 	EnvWSL1  EnvKind = "wsl1"
 
-	ResolvSystemd      ResolvMode = "systemd-resolved"
-	ResolvPlainFile    ResolvMode = "plain-file"
-	ResolvWSLGenerated ResolvMode = "wsl-generated"
+	ResolvSystemd        ResolvMode = "systemd-resolved"
+	ResolvPlainFile      ResolvMode = "plain-file"
+	ResolvWSLGenerated   ResolvMode = "wsl-generated"
+	ResolvResolvconf     ResolvMode = "resolvconf"
+	ResolvNetworkManager ResolvMode = "network-manager"
+	ResolvUnknown        ResolvMode = "unknown"
 
 	FirewallUnknown FirewallKind = "unknown"
 
@@ -46,6 +51,14 @@ type Env struct {
 	HasTUN      bool             `json:"has_tun"`
 	WGBackend   WireGuardBackend `json:"wireguard_backend"`
 	DNSStrategy DNSPlan          `json:"dns_strategy"`
+
+	PID1               string         `json:"pid1"`
+	Systemd            Capability     `json:"systemd"`
+	SessionDBus        Capability     `json:"session_dbus"`
+	SecretService      Capability     `json:"secret_service"`
+	WindowsInterop     Capability     `json:"windows_interop"`
+	Resolver           ResolverReport `json:"resolver"`
+	WSLNetModeEvidence string         `json:"wsl_net_mode_evidence,omitempty"`
 }
 
 type ExecProbe interface {
@@ -53,11 +66,30 @@ type ExecProbe interface {
 	Output(name string, args ...string) ([]byte, error)
 }
 
-type OSExecProbe struct{}
+// OSExecProbe bounds each subprocess, including waits for inherited output pipes.
+// A nil stdin prevents a probe from reading the caller's terminal.
+type OSExecProbe struct {
+	Timeout time.Duration
+}
+
+const defaultProbeTimeout = time.Second
 
 func (OSExecProbe) LookPath(name string) (string, error) { return exec.LookPath(name) }
-func (OSExecProbe) Output(name string, args ...string) ([]byte, error) {
-	return exec.Command(name, args...).Output()
+func (OSExecProbe) Getenv(name string) string            { return os.Getenv(name) }
+func (p OSExecProbe) Output(name string, args ...string) ([]byte, error) {
+	timeout := p.Timeout
+	if timeout <= 0 {
+		timeout = defaultProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 100 * time.Millisecond
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return out, err
 }
 
 func Detect(fsys fs.FS, probe ExecProbe) (Env, error) {
@@ -68,14 +100,18 @@ func Detect(fsys fs.FS, probe ExecProbe) (Env, error) {
 	osrel := readText(fsys, "proc/sys/kernel/osrelease")
 	lower := strings.ToLower(osrel)
 	switch {
-	case strings.Contains(osrel, "microsoft-standard-WSL2"):
+	case strings.Contains(lower, "microsoft-standard") || strings.Contains(lower, "wsl2"):
 		env.Kind = EnvWSL2
-		env.WSLNetMode = wslNetMode(probe)
-	case strings.Contains(osrel, "Microsoft"):
+		env.WSLNetMode, env.WSLNetModeEvidence = wslNetMode(probe)
+	case strings.Contains(lower, "microsoft"):
 		env.Kind = EnvWSL1
 	}
-	env.HasSystemd = exists(fsys, "run/systemd/system")
-	env.ResolvMode = detectResolv(fsys, env.Kind)
+	env.PID1, env.Systemd = detectSystemd(fsys)
+	env.HasSystemd = env.Systemd.Status == CapabilityAvailable
+	env.SessionDBus, env.SecretService = detectSessionServices(fsys, probe)
+	env.WindowsInterop = detectInterop(fsys, probe, env.Kind)
+	env.Resolver = detectResolver(fsys, env.Kind)
+	env.ResolvMode = env.Resolver.Owner
 	env.KernelWG = exists(fsys, "sys/module/wireguard") ||
 		strings.Contains(lower+"\n"+readText(fsys, "proc/modules"), "wireguard") ||
 		moduleAvailable(probe)
@@ -93,7 +129,22 @@ func UnsupportedError(env Env) error {
 }
 
 func RuntimeReport(env Env, binary string) map[string]any {
-	return map[string]any{"env": env, "go_version": runtime.Version(), "binary": binary}
+	report := map[string]any{"env": env, "go_version": runtime.Version(), "binary": binary}
+	report["diagnostic_notes"] = []string{
+		"Capabilities describe observed configuration, not a successful VPN connection or leak-protection test.",
+		"Kernel WireGuard detection finds a loaded or installed module; TUN detection checks device presence, not permissions.",
+		"Secret Service availability means a service owns org.freedesktop.secrets on the current session bus; it does not prove a collection is unlocked or usable.",
+	}
+	if env.Kind == EnvWSL2 || env.Kind == EnvWSL1 {
+		report["security_scope"] = "This WSL distribution only. Windows applications, other distributions, and host-proxied traffic are not covered by these diagnostics."
+		report["wsl_host_checks"] = []string{
+			"In Windows PowerShell, run wsl.exe --version and wsl.exe --status to record the host WSL version and configuration.",
+			"In Windows PowerShell, run wsl.exe -d <distro> -- /usr/lib/wsl/wslinfo --networking-mode when that utility is supported. If unavailable, leave the effective mode unknown.",
+			"In Windows PowerShell, run Get-Content \"$env:USERPROFILE\\.wslconfig\". Inspect networkingMode and dnsTunneling under [wsl2], and dnsTunnelingIpAddress under [experimental]. Configured values alone do not prove the running mode or active DNS tunneling.",
+			"Do not assume NAT when wslinfo is unavailable. Resolver addresses alone do not prove DNS tunneling.",
+		}
+	}
+	return report
 }
 
 func readText(fsys fs.FS, name string) string {
@@ -109,17 +160,6 @@ func exists(fsys fs.FS, name string) bool {
 	return err == nil
 }
 
-func detectResolv(fsys fs.FS, kind EnvKind) ResolvMode {
-	data := readText(fsys, "etc/resolv.conf")
-	if strings.Contains(data, "run/systemd/resolve") {
-		return ResolvSystemd
-	}
-	if kind == EnvWSL2 && strings.Contains(data, "automatically generated by WSL") {
-		return ResolvWSLGenerated
-	}
-	return ResolvPlainFile
-}
-
 // moduleAvailable reports whether the wireguard module exists on disk even if
 // not yet loaded (e.g. WSL2 ships CONFIG_WIREGUARD=m); the root helper
 // modprobes it on tunnel-up.
@@ -128,19 +168,25 @@ func moduleAvailable(probe ExecProbe) bool {
 	return err == nil
 }
 
-func wslNetMode(probe ExecProbe) string {
-	if _, err := probe.LookPath("wslinfo"); err != nil {
-		return "nat"
+func wslNetMode(probe ExecProbe) (string, string) {
+	name := "wslinfo"
+	if _, err := probe.LookPath(name); err != nil {
+		name = "/usr/lib/wsl/wslinfo"
+		if _, err := probe.LookPath(name); err != nil {
+			return "unknown", "wslinfo is unavailable; check the effective networking mode on the Windows host"
+		}
 	}
-	out, err := probe.Output("wslinfo", "--networking-mode")
+	out, err := probe.Output(name, "--networking-mode")
 	if err != nil {
-		return "nat"
+		return "unknown", "wslinfo --networking-mode failed or timed out"
 	}
 	mode := strings.TrimSpace(strings.ToLower(string(out)))
-	if mode == "" {
-		return "nat"
+	switch mode {
+	case "nat", "mirrored", "virtioproxy", "none":
+		return mode, "reported by wslinfo --networking-mode"
+	default:
+		return "unknown", "wslinfo --networking-mode returned an unrecognized result"
 	}
-	return mode
 }
 
 func chooseBackend(env Env) WireGuardBackend {

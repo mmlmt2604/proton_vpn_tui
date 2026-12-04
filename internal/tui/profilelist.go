@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/profile"
 )
 
@@ -27,7 +27,7 @@ func (m profileListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.message = ""
 		return m, nil
 	}
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -38,11 +38,11 @@ func (m profileListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.index = len(profiles) - 1
 	}
 	switch {
-	case key.Type == tea.KeyUp || key.String() == "k":
+	case key.Code == tea.KeyUp || key.String() == "k":
 		if m.index > 0 {
 			m.index--
 		}
-	case key.Type == tea.KeyDown || key.String() == "j":
+	case key.Code == tea.KeyDown || key.String() == "j":
 		if m.index < len(profiles)-1 {
 			m.index++
 		}
@@ -50,7 +50,7 @@ func (m profileListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, func() tea.Msg { return importAnotherMsg{} }
 	case key.String() == "m":
 		return m, func() tea.Msg { return chooseMethodMsg{} }
-	case key.Type == tea.KeyEnter:
+	case key.Code == tea.KeyEnter:
 		if len(profiles) == 0 {
 			return m, nil
 		}
@@ -86,7 +86,7 @@ func (m profileListModel) visibleRows() int {
 	return rows
 }
 
-func (m profileListModel) View() string {
+func (m profileListModel) View() tea.View {
 	w := m.width
 	if w <= 0 {
 		w = 84
@@ -119,7 +119,7 @@ func (m profileListModel) View() string {
 	if len(profiles) > 0 {
 		title = fmt.Sprintf("profiles %d/%d", index+1, len(profiles))
 	}
-	return panel(title, strings.Join(lines, "\n"), w)
+	return tea.NewView(panel(title, strings.Join(lines, "\n"), w))
 }
 
 func (m profileListModel) rowView(p profile.Profile, selected bool) string {

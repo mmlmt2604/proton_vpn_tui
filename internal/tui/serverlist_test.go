@@ -4,7 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"proton_vpn_tui/internal/api"
 )
 
@@ -27,7 +28,7 @@ func TestServerList_GroupsByCountry(t *testing.T) {
 			t.Fatalf("order = %v, want %v", got, want)
 		}
 	}
-	view := m.View()
+	view := ansi.Strip(m.View().Content)
 	// Country group headers render as "┄┄ DE ┄┄…" rules inside the panel.
 	if !strings.Contains(view, "┄ DE ┄") || !strings.Contains(view, "┄ US ┄") {
 		t.Fatalf("view missing country headers:\n%s", view)
@@ -40,14 +41,14 @@ func TestServerList_GroupsByCountry(t *testing.T) {
 func TestServerList_SearchFiltersByQuery(t *testing.T) {
 	m := serverListModel{servers: sampleServers()}
 	// Enter search mode.
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	model, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	m = model.(serverListModel)
 	if !m.searching {
 		t.Fatal("expected search mode after '/'")
 	}
 	// Type "berlin".
 	for _, r := range "berlin" {
-		model, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = model.(serverListModel)
 	}
 	list := m.filtered()
@@ -60,14 +61,14 @@ func TestServerList_SearchFiltersByQuery(t *testing.T) {
 		}
 	}
 	// Enter applies and leaves search mode, keeping the query.
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(serverListModel)
 	if m.searching || m.query != "berlin" {
 		t.Fatalf("after enter: searching=%v query=%q", m.searching, m.query)
 	}
 	// Esc clears the query and exits search.
 	m.searching = true
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = model.(serverListModel)
 	if m.searching || m.query != "" {
 		t.Fatalf("after esc: searching=%v query=%q", m.searching, m.query)
@@ -76,7 +77,7 @@ func TestServerList_SearchFiltersByQuery(t *testing.T) {
 
 func TestServerList_BackspaceEditsQuery(t *testing.T) {
 	m := serverListModel{servers: sampleServers(), searching: true, query: "berlin"}
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m = model.(serverListModel)
 	if m.query != "berli" {
 		t.Fatalf("query = %q, want %q", m.query, "berli")

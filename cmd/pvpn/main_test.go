@@ -43,6 +43,7 @@ func TestProfileDirectoryIsBelowExistingConfigDirectory(t *testing.T) {
 }
 
 func TestRunServersStopsWhenVPNAccountCannotBeLoaded(t *testing.T) {
+	t.Setenv("PVPN_SECRET_STORE", "file")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if err := store.Open().SaveSession(api.Session{AccessToken: "token"}); err != nil {
 		t.Fatal(err)

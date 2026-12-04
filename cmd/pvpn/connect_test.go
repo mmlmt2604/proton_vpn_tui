@@ -60,6 +60,7 @@ func TestPickServer_NoMatch(t *testing.T) {
 }
 
 func TestRunConnectStopsWhenVPNAccountCannotBeLoaded(t *testing.T) {
+	t.Setenv("PVPN_SECRET_STORE", "file")
 	configDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configDir)
 	if err := store.Open().SaveSession(api.Session{AccessToken: "token"}); err != nil {

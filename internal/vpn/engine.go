@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"proton_vpn_tui/internal/platform"
+	"proton_vpn_tui/internal/protection"
 	"proton_vpn_tui/internal/vpn/netcfg"
 )
 
@@ -40,10 +42,20 @@ type ConnectionStatus struct {
 	RxBytes       int64
 	TxBytes       int64
 	Err           string
+	Protection    *protection.Status `json:"protection,omitempty"`
+}
+
+type protectionController interface {
+	Enable(context.Context) error
+	Disable(context.Context) error
+	SetEndpoint(context.Context, string, uint32) error
+	Block(context.Context) error
+	Status(context.Context) (protection.Status, error)
 }
 
 type Engine struct {
 	mu         sync.Mutex
+	protection protectionController
 	backend    Backend
 	dns        netcfg.DNSStrategy
 	journal    string
@@ -73,6 +85,7 @@ func NewEngine(env platform.Env) *Engine {
 	b, _ := SelectBackend(env)
 	e := NewEngineWithDeps(b, netcfg.SelectDNS(env), "/run/pvpn/state.json")
 	e.routeTable = netcfg.SelectRoutingTable
+	e.protection = protection.New()
 	return e
 }
 
@@ -88,9 +101,17 @@ func NewEngineWithDeps(backend Backend, dns netcfg.DNSStrategy, journal string) 
 	}
 }
 
-func (e *Engine) Up(cfg WireGuardConfig) error {
+func (e *Engine) Up(cfg WireGuardConfig) (result error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.protection != nil {
+		defer func() {
+			if result != nil {
+				result = errors.Join(result, e.protection.Block(context.Background()))
+			}
+		}()
+
+	}
 
 	if cfg.FwMark == 0 {
 		cfg.FwMark = DefaultFwMark
@@ -102,7 +123,15 @@ func (e *Engine) Up(cfg WireGuardConfig) error {
 		e.state.Err = selectionErr.Error()
 		return selectionErr
 	}
+	if selectedTable <= 0 || uint64(selectedTable) > uint64(^uint32(0)) {
+		return errors.New("WireGuard fwmark must be in 1..4294967295")
+	}
 	cfg.FwMark = selectedTable
+	if e.protection != nil {
+		if err := e.protection.SetEndpoint(context.Background(), cfg.Endpoint, uint32(cfg.FwMark)); err != nil {
+			return fmt.Errorf("prepare persistent protection: %w", err)
+		}
+	}
 	ipv4, ipv6 := netcfg.RouteFamilies(cfg.AllowedIPs)
 	e.recovery = recoveryJournal{
 		Version:        recoveryJournalVersion,
@@ -165,7 +194,12 @@ func (e *Engine) Down() error {
 	return e.downLocked()
 }
 
-func (e *Engine) downLocked() error {
+func (e *Engine) downLocked() (result error) {
+	if e.protection != nil {
+		defer func() {
+			result = errors.Join(result, e.protection.Block(context.Background()))
+		}()
+	}
 	if e.state.State == StateDisconnected {
 		if _, err := os.Stat(e.journal); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -208,6 +242,13 @@ func (e *Engine) Status() (ConnectionStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	if e.protection != nil {
+		status, err := e.protection.Status(context.Background())
+		e.state.Protection = &status
+		if err != nil {
+			return e.state, fmt.Errorf("inspect persistent protection: %w", err)
+		}
+	}
 	if e.state.State != StateConnected {
 		return e.state, nil
 	}

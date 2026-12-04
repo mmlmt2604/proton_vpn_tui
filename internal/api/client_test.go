@@ -52,7 +52,7 @@ func TestDo_RefreshOn401ThenRetry(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := NewClient(srv.URL, &Session{UID: "uid", AccessToken: "old", RefreshToken: "refresh"}, func(Session) { sawUpdated = true })
+	c := NewClient(srv.URL, &Session{UID: "uid", AccessToken: "old", RefreshToken: "refresh"}, func(Session) error { sawUpdated = true; return nil })
 	var out map[string]bool
 	if err := c.Do(context.Background(), http.MethodGet, "/needs-auth", nil, &out); err != nil {
 		t.Fatal(err)

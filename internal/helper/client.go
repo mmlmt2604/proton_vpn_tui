@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"proton_vpn_tui/internal/protection"
 	"proton_vpn_tui/internal/vpn"
 )
 
@@ -32,12 +33,29 @@ func (h *HelperClient) Down(ctx context.Context) error {
 func (h *HelperClient) Status(ctx context.Context) (vpn.ConnectionStatus, error) {
 	resp, err := h.call(ctx, Request{Op: "status"})
 	if err != nil {
+		if resp.Status != nil {
+			return *resp.Status, err
+		}
 		return vpn.ConnectionStatus{}, err
 	}
 	if resp.Status == nil {
 		return vpn.ConnectionStatus{}, errors.New("missing status")
 	}
 	return *resp.Status, nil
+}
+
+func (h *HelperClient) Protection(ctx context.Context, action string) (protection.Status, error) {
+	if action != "enable" && action != "disable" && action != "status" {
+		return protection.Status{}, errors.New("unknown protection action")
+	}
+	resp, err := h.call(ctx, Request{Op: "protection-" + action})
+	if err != nil {
+		return protection.Status{}, err
+	}
+	if resp.Protection == nil {
+		return protection.Status{}, errors.New("missing protection status")
+	}
+	return *resp.Protection, nil
 }
 
 // Detach tells the helper to transfer any tunnel ownership acquired by this

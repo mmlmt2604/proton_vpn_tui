@@ -1,6 +1,8 @@
 # pvpn
 
-An experimental terminal interface for using Proton VPN on Linux and WSL2, written in Go with [Bubble Tea](https://github.com/charmbracelet/bubbletea).
+An experimental terminal interface for Proton VPN, prioritizing WSL2 with native Linux compatibility. Written in Go with [Bubble Tea v2](https://github.com/charmbracelet/bubbletea).
+
+See the [WSL2 setup and recovery guide](docs/wsl2.md) and the [verification checklist](docs/verification.md).
 
 ![pvpn dashboard showing connection, security, network, and log panels](docs/screenshot.png)
 
@@ -19,6 +21,8 @@ The project is under active development. Its route-based leak protection has not
 - Kernel WireGuard support with a `wireguard-go` fallback
 - IPv4 and IPv6 policy routing
 - Route-based kill switch that fails closed if the tunnel interface disappears
+- Opt-in persistent nftables protection with explicit enable, disable, status, and emergency recovery
+- Secret Service storage for API credentials and signing seeds, with explicit plaintext-file selection
 - Leak checks for public IP, DNS resolver ownership, and IPv6, re-runnable on demand
 - DNS configuration through `systemd-resolved` or a managed `resolv.conf` fallback
 - Privileged helper so the TUI itself can run as your normal user
@@ -36,12 +40,14 @@ The project is under active development. Its route-based leak protection has not
 ## Requirements
 
 - Linux or WSL2
-- Go 1.26.4 or newer to build from source
+- Go 1.27.4 or newer to build from source
 - `ip` from iproute2
 - `wg` from wireguard-tools
 - `sudo`
 - Either kernel WireGuard support or `wireguard-go`
 - `resolvectl` when using systemd-resolved
+- `nft` from nftables for opt-in persistent protection
+- A running, unlocked Secret Service keyring for API credential writes, or explicit `PVPN_SECRET_STORE=file` selection
 - A Proton VPN account and a WireGuard configuration generated from that account
 
 Package names vary by distribution. Run `pvpn doctor` after building to inspect the detected environment and available tools.
@@ -87,6 +93,12 @@ pvpn tui                         Open the terminal UI
 pvpn doctor                      Show platform and dependency diagnostics
 pvpn status                      Show the current tunnel status
 pvpn disconnect                  Disconnect the active tunnel
+pvpn protection enable           Block disconnected distribution traffic
+pvpn protection disable          Remove persistent protection
+pvpn protection status           Inspect intent and actual firewall rules
+pvpn protection restore          Restore persisted policy (root, boot service)
+pvpn storage status              Report API credential storage policy
+pvpn storage migrate             Verify migration to Secret Service
 
 pvpn login                       Experimental Proton API login
 pvpn servers                     List servers available to the account
@@ -111,9 +123,9 @@ This mode communicates with undocumented Proton VPN API endpoints and presents a
 
 ## Security and privacy considerations
 
-- **Kill-switch scope:** while a tunnel is active, policy routing retains an unreachable fallback if the WireGuard interface disappears. An intentional disconnect removes those rules; this is not an always-on kill switch across reboots or before the first connection.
+- **Kill-switch scope:** ordinary tunnel protection retains an unreachable fallback if the interface disappears and removes its policy routes on disconnect. Opt-in `pvpn protection enable` adds an independent nftables block that survives disconnect and helper exit. Restart protection and WSL host DNS tunneling remain unverified. The early-boot service is optional; automatic restoration without systemd is unsupported. See [WSL2 setup](docs/wsl2.md).
 - **Profile secrets:** imported profiles contain a WireGuard private key. They are stored in `~/.config/pvpn/profiles/` (or `$XDG_CONFIG_HOME/pvpn/profiles/`) with directory mode `0700` and file mode `0600`.
-- **API credentials:** experimental API sessions and the WireGuard key seed are stored as `0600` plaintext files under `~/.config/pvpn/`. The project does not currently use an operating-system keyring.
+- **API credentials:** new writes use Secret Service by default. Set `PVPN_SECRET_STORE=file` explicitly to use `0600` plaintext files under `~/.config/pvpn/`. Existing legacy files remain readable and are removed only after an explicit, verified `pvpn storage migrate`. Locked or unavailable keyrings never authorize replacing a signing seed. Imported profile private keys retain their separate file storage policy.
 - **Split address families:** IPv4 and IPv6 are routed independently. If an imported full-tunnel profile omits `0.0.0.0/0` or `::/0`, the omitted family is blocked while connected instead of falling back to the physical default route. API-generated configurations use both families when the selected server advertises IPv6 support.
 - **Leak checks are diagnostic:** an inability to inspect resolver ownership or routes is reported as inconclusive; it is not proof that DNS or IPv6 is safe.
 - **WSL2 scope:** the tunnel covers traffic originating inside that WSL distribution, not traffic from Windows applications.
@@ -128,14 +140,15 @@ All tunnel-control commands, including commands launched as root, use one privil
 
 ## Development
 
-Run the unit test suite and static checks with:
+Run the full automated verification on Linux with:
 
 ```sh
-make test
-make lint
+make verify
 ```
 
-Unit tests do not require root access or a network connection. Integration tests require Linux, root privileges, a real Proton account, and an explicit opt-in:
+Use `make verify-portable` for internal race tests and Linux compilation checks from macOS. The [verification guide](docs/verification.md) includes isolated nftables tests and the required WSL2 acceptance matrix.
+
+Unit tests need no root privileges or external service connection. The integration-tagged suite currently contains an opt-in placeholder; it does not establish a working VPN. Real tunnel acceptance requires WSL2 or Linux, administrator privileges, and a real profile. The placeholder can be invoked with:
 
 ```sh
 sudo PROTON_VPN_TUI_E2E=1 go test -tags=integration ./...

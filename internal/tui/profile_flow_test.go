@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/profile"
 	"proton_vpn_tui/internal/vpn"
 )
 
 func TestAuthMethod_DefaultsToRecommendedImport(t *testing.T) {
 	m := authMethodModel{}
-	view := m.View()
+	view := m.View().Content
 	if m.index != 0 {
 		t.Fatalf("index = %d, want recommended import at 0", m.index)
 	}
@@ -26,12 +26,12 @@ func TestAuthMethod_DefaultsToRecommendedImport(t *testing.T) {
 
 func TestAuthMethod_NavigatesAndEmitsSelectionMessages(t *testing.T) {
 	m := authMethodModel{}
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = model.(authMethodModel)
 	if m.index != 1 {
 		t.Fatalf("index = %d, want 1", m.index)
 	}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("legacy selection returned nil command")
 	}
@@ -39,9 +39,9 @@ func TestAuthMethod_NavigatesAndEmitsSelectionMessages(t *testing.T) {
 		t.Fatalf("legacy command emitted %T", cmd())
 	}
 
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	m = model.(authMethodModel)
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if _, ok := cmd().(chooseImportMsg); !ok {
 		t.Fatalf("import command emitted %T", cmd())
 	}
@@ -55,14 +55,14 @@ func TestProfileImport_ShowsGuidanceAndOpensBrowser(t *testing.T) {
 			return openBrowserDoneMsg{}
 		}
 	}}
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{"generate a WireGuard configuration", ProtonDownloadsURL} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view missing %q:\n%s", want, view)
 		}
 	}
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
 	if cmd == nil {
 		t.Fatal("o returned nil command")
 	}
@@ -83,26 +83,26 @@ func TestProfileImport_EditsSubmitsAndRetainsPathAfterError(t *testing.T) {
 		}
 	}}
 
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/tmp/profile.conf"), Paste: true})
+	model, _ := m.Update(tea.PasteMsg{Content: "/tmp/profile.conf"})
 	m = model.(profileImportModel)
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	m = model.(profileImportModel)
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("copy")})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "copy"})
 	m = model.(profileImportModel)
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m = model.(profileImportModel)
 	wantPath := "/tmp/profile.conf cop"
 	if m.path != wantPath {
 		t.Fatalf("path = %q, want %q", m.path, wantPath)
 	}
 
-	model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(profileImportModel)
 	if !m.busy || cmd == nil {
 		t.Fatalf("after submit busy=%v cmd=%v", m.busy, cmd != nil)
 	}
 	// Busy path entry ignores edits until the preview result arrives.
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m = model.(profileImportModel)
 	if m.path != wantPath {
 		t.Fatalf("busy edit changed path to %q", m.path)
@@ -121,7 +121,7 @@ func TestProfileImport_EditsSubmitsAndRetainsPathAfterError(t *testing.T) {
 
 func TestProfileImport_EscapeChoosesMethod(t *testing.T) {
 	m := profileImportModel{path: "/tmp/profile.conf"}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if cmd == nil {
 		t.Fatal("escape returned nil command")
 	}
@@ -139,7 +139,7 @@ func TestProfileImport_TypesPathContainingORuneByRune(t *testing.T) {
 	const want = "/home/mike/proton.conf"
 	var model tea.Model = m
 	for _, r := range want {
-		model, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model, _ = model.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	got := model.(profileImportModel)
 	if got.path != want {
@@ -148,8 +148,8 @@ func TestProfileImport_TypesPathContainingORuneByRune(t *testing.T) {
 	if opened != 0 {
 		t.Fatalf("browser command constructed %d times while typing path", opened)
 	}
-	if !strings.Contains(got.View(), "type ./ first") {
-		t.Fatalf("view missing o-leading path guidance:\n%s", got.View())
+	if !strings.Contains(got.View().Content, "type ./ first") {
+		t.Fatalf("view missing o-leading path guidance:\n%s", got.View().Content)
 	}
 }
 
@@ -165,7 +165,7 @@ func TestProfileImport_BrowserOperationBlocksPreviewUntilErrorReturns(t *testing
 		},
 	}
 
-	model, browserCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	model, browserCmd := m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
 	m = model.(profileImportModel)
 	if browserCmd == nil || !m.openingBrowser || m.busy {
 		t.Fatalf("after o cmd=%v openingBrowser=%v busy=%v", browserCmd != nil, m.openingBrowser, m.busy)
@@ -178,9 +178,9 @@ func TestProfileImport_BrowserOperationBlocksPreviewUntilErrorReturns(t *testing
 	if !m.openingBrowser {
 		t.Fatal("preview success cleared active browser operation")
 	}
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/tmp/nl.conf"), Paste: true})
+	model, _ = m.Update(tea.PasteMsg{Content: "/tmp/nl.conf"})
 	m = model.(profileImportModel)
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(profileImportModel)
 	if m.path != "" || previewCommands != 0 || !m.openingBrowser {
 		t.Fatalf("overlap allowed: path=%q previews=%d openingBrowser=%v", m.path, previewCommands, m.openingBrowser)
@@ -193,9 +193,9 @@ func TestProfileImport_BrowserOperationBlocksPreviewUntilErrorReturns(t *testing
 	}
 
 	// Normal editing and preview submission resume after the browser result.
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/tmp/nl.conf"), Paste: true})
+	model, _ = m.Update(tea.PasteMsg{Content: "/tmp/nl.conf"})
 	m = model.(profileImportModel)
-	model, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(profileImportModel)
 	if !m.busy || m.openingBrowser || previewCommands != 1 {
 		t.Fatalf("preview did not resume: busy=%v openingBrowser=%v previews=%d", m.busy, m.openingBrowser, previewCommands)
@@ -229,7 +229,7 @@ func testImportedProfile(name string) profile.Profile {
 func TestProfileConfirm_ViewShowsMetadataRoutesAndNoPrivateKey(t *testing.T) {
 	p := testImportedProfile("nl-free")
 	m := profileConfirmModel{profile: p}
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{
 		"nl-free",
 		"203.0.113.10:51820",
@@ -266,7 +266,7 @@ func TestProfileConfirm_ViewDoesNotTruncateAnyNetworkEntry(t *testing.T) {
 		"192.0.2.0/24",
 		"2001:db8:1111:2222:3333:4444:5555:0/112",
 	}
-	view := (profileConfirmModel{profile: p}).View()
+	view := (profileConfirmModel{profile: p}).View().Content
 	for _, values := range [][]string{p.Config.Addresses, p.Config.DNS, p.Config.AllowedIPs} {
 		for _, want := range values {
 			if !strings.Contains(view, want) {
@@ -289,7 +289,7 @@ func TestProfileConfirm_SaveFailureRetainsPreviewForRetry(t *testing.T) {
 		}
 	}}
 
-	model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(profileConfirmModel)
 	if !m.busy || cmd == nil {
 		t.Fatalf("after enter busy=%v cmd=%v", m.busy, cmd != nil)
@@ -300,7 +300,7 @@ func TestProfileConfirm_SaveFailureRetainsPreviewForRetry(t *testing.T) {
 		t.Fatalf("after failure busy=%v profile=%q calls=%d", m.busy, m.profile.Name, calls)
 	}
 
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("retry returned nil command")
 	}
@@ -308,7 +308,7 @@ func TestProfileConfirm_SaveFailureRetainsPreviewForRetry(t *testing.T) {
 
 func TestProfileConfirm_EscapeReturnsToImport(t *testing.T) {
 	m := profileConfirmModel{profile: testImportedProfile("nl-free")}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if cmd == nil {
 		t.Fatal("escape returned nil command")
 	}
@@ -333,7 +333,7 @@ func TestProfileList_SortsNavigatesConnectsAndMarksCurrent(t *testing.T) {
 			}
 		},
 	}
-	view := m.View()
+	view := m.View().Content
 	if strings.Index(view, "a-profile") > strings.Index(view, "b-profile") {
 		t.Fatalf("profiles not sorted by name:\n%s", view)
 	}
@@ -346,12 +346,12 @@ func TestProfileList_SortsNavigatesConnectsAndMarksCurrent(t *testing.T) {
 		}
 	}
 
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = model.(profileListModel)
 	if m.index != 1 {
 		t.Fatalf("index = %d, want 1", m.index)
 	}
-	model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(profileListModel)
 	if cmd == nil || m.message != "connecting to b-profile..." {
 		t.Fatalf("connect cmd=%v message=%q", cmd != nil, m.message)
@@ -364,14 +364,14 @@ func TestProfileList_SortsNavigatesConnectsAndMarksCurrent(t *testing.T) {
 
 func TestProfileList_ImportAndMethodKeysEmitMessages(t *testing.T) {
 	m := profileListModel{profiles: []profile.Profile{testImportedProfile("nl-free")}}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
 	if cmd == nil {
 		t.Fatal("i returned nil command")
 	}
 	if _, ok := cmd().(importAnotherMsg); !ok {
 		t.Fatalf("i command emitted %T", cmd())
 	}
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	_, cmd = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if cmd == nil {
 		t.Fatal("m returned nil command")
 	}
@@ -388,7 +388,7 @@ func TestProfileList_ConnectErrorClearsMessageAndRetainsProfiles(t *testing.T) {
 			return func() tea.Msg { return errMsg{err: errors.New("connect failed")} }
 		},
 	}
-	model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(profileListModel)
 	model, _ = m.Update(cmd())
 	m = model.(profileListModel)
@@ -502,7 +502,7 @@ func TestDeps_ProfileNilCallbacksStayTestable(t *testing.T) {
 }
 
 func TestLogin_ViewLabelsLegacyIntegration(t *testing.T) {
-	view := (loginModel{}).View()
+	view := (loginModel{}).View().Content
 	if !strings.Contains(view, "Advanced / unofficial") {
 		t.Fatalf("login view missing legacy integration notice:\n%s", view)
 	}

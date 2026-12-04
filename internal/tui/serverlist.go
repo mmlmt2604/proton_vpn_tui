@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/api"
 )
 
@@ -32,7 +32,12 @@ func (m serverListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.message = ""
 		return m, nil
 	}
-	key, ok := msg.(tea.KeyMsg)
+	if paste, ok := msg.(tea.PasteMsg); ok && m.searching {
+		m.query += paste.Content
+		m.index = 0
+		return m, nil
+	}
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -44,15 +49,15 @@ func (m serverListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.String() == "/":
 		m.searching = true
 		m.message = ""
-	case key.Type == tea.KeyUp || key.String() == "k":
+	case key.Code == tea.KeyUp || key.String() == "k":
 		if m.index > 0 {
 			m.index--
 		}
-	case key.Type == tea.KeyDown || key.String() == "j":
+	case key.Code == tea.KeyDown || key.String() == "j":
 		if m.index < len(list)-1 {
 			m.index++
 		}
-	case key.Type == tea.KeyEnter:
+	case key.Code == tea.KeyEnter:
 		if len(list) == 0 {
 			return m, nil
 		}
@@ -79,8 +84,8 @@ func (m serverListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // updateSearch handles keys while the search box is focused: printable runes
 // build the query, Enter applies it, and Esc cancels (clearing the query).
-func (m serverListModel) updateSearch(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch key.Type {
+func (m serverListModel) updateSearch(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch key.Code {
 	case tea.KeyEsc:
 		m.searching = false
 		m.query = ""
@@ -90,10 +95,8 @@ func (m serverListModel) updateSearch(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if r := []rune(m.query); len(r) > 0 {
 			m.query = string(r[:len(r)-1])
 		}
-	case tea.KeySpace:
-		m.query += " "
-	case tea.KeyRunes:
-		m.query += string(key.Runes)
+	default:
+		m.query += key.Text
 	}
 	// The filtered list changes on every keystroke; keep the cursor valid.
 	m.index = 0
@@ -131,7 +134,7 @@ func (m serverListModel) visibleRows() int {
 	return rows
 }
 
-func (m serverListModel) View() string {
+func (m serverListModel) View() tea.View {
 	w := m.width
 	if w <= 0 {
 		w = 84
@@ -184,7 +187,7 @@ func (m serverListModel) View() string {
 	if len(list) > 0 {
 		title = fmt.Sprintf("servers %d/%d", m.index+1, len(list))
 	}
-	return panel(title, strings.Join(lines, "\n"), w)
+	return tea.NewView(panel(title, strings.Join(lines, "\n"), w))
 }
 
 // rowView renders one server line: cursor, name, city, a btop-style load

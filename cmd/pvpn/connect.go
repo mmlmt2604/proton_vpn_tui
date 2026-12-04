@@ -173,7 +173,10 @@ func newConnectors(
 
 func loadKeyPair(st store.Store) (pvpncrypto.KeyPair, error) {
 	seed, err := st.LoadSeed()
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return pvpncrypto.KeyPair{}, fmt.Errorf("load key seed: %w", err)
+	}
+	if errors.Is(err, store.ErrNotFound) {
 		kp, err := pvpncrypto.NewKeyPair()
 		if err != nil {
 			return pvpncrypto.KeyPair{}, err
@@ -251,7 +254,7 @@ func runConnect(args []string, out io.Writer) int {
 	st := store.Open()
 	client, err := authedClient(*baseURL, st)
 	if err != nil {
-		fmt.Fprintln(out, "not logged in")
+		fmt.Fprintln(out, "load stored session:", err)
 		return 1
 	}
 	ctx := context.Background()
@@ -299,7 +302,7 @@ func runStatus(args []string, out io.Writer) int {
 	ctx := context.Background()
 	h, err := helper.Dial(ctx)
 	if err != nil {
-		fmt.Fprintln(out, "disconnected (helper not running)")
+		fmt.Fprintln(out, "disconnected (helper not running); persistent protection unknown, inspect with sudo pvpn protection status")
 		return 0
 	}
 	st, err := statusOwnedTunnel(ctx, h)
@@ -312,6 +315,9 @@ func runStatus(args []string, out io.Writer) int {
 }
 
 func printStatus(out io.Writer, st vpn.ConnectionStatus) {
+	if st.Protection != nil {
+		fmt.Fprintf(out, "persistent protection: %s (restart protection: %s)\n", st.Protection.State, st.Protection.BootProtection)
+	}
 	switch st.State {
 	case vpn.StateConnected:
 		fmt.Fprintf(out, "connected to %s via %s backend (up %s)\n", st.Server, st.Backend, time.Since(st.Since).Round(time.Second))

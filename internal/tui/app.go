@@ -7,11 +7,12 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"proton_vpn_tui/internal/api"
 	"proton_vpn_tui/internal/platform"
 	"proton_vpn_tui/internal/profile"
+	"proton_vpn_tui/internal/protection"
 	"proton_vpn_tui/internal/vpn"
 )
 
@@ -107,12 +108,15 @@ func (a App) Init() tea.Cmd {
 	return tea.Batch(a.deps.loadProfilesCmd(), a.deps.publicIPCmd(true))
 }
 
-func (a App) View() string {
+func (a App) View() tea.View {
 	w := a.width
 	if w <= 0 {
 		w = 84
 	}
 	header := a.headerView(w)
+	if a.deps.CredentialBackend != "" && (a.screen == screenLogin || a.screen == screenTOTP || a.loggedIn) {
+		header += "\n" + dimStyle.Render("Credentials: "+a.deps.CredentialBackend)
+	}
 	footer := a.footerView(w)
 	body := a.screenView()
 	// Center the small auth forms; anchor everything else top-left. With a
@@ -129,7 +133,9 @@ func (a App) View() string {
 		}
 		body = lipgloss.Place(w, bodyH, pos, vpos, body)
 	}
-	return header + "\n\n" + body + "\n" + footer
+	view := tea.NewView(header + "\n\n" + body + "\n" + footer)
+	view.AltScreen = true
+	return view
 }
 
 func (a App) centeredScreen() bool {
@@ -231,21 +237,21 @@ func (a App) screenView() string {
 	case screenLoading:
 		return panel("startup", accentStyle.Render("⟳ loading profiles..."), 40)
 	case screenAuthMethod:
-		return a.auth.View()
+		return a.auth.View().Content
 	case screenImport:
-		return a.profileImport.View()
+		return a.profileImport.View().Content
 	case screenConfirm:
-		return a.confirm.View()
+		return a.confirm.View().Content
 	case screenProfiles:
-		return a.profiles.View()
+		return a.profiles.View().Content
 	case screenLogin:
-		return a.login.View()
+		return a.login.View().Content
 	case screenTOTP:
-		return a.totp.View()
+		return a.totp.View().Content
 	case screenServers:
-		return a.servers.View()
+		return a.servers.View().Content
 	case screenDashboard:
-		v := a.dash.View()
+		v := a.dash.View().Content
 		if a.connected && len(a.events) > 0 {
 			w := a.width
 			if w <= 0 {
@@ -271,24 +277,24 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.servers.width, a.servers.height = m.Width, m.Height
 		a.dash.width, a.dash.height = m.Width, m.Height
 		return a, nil
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		// Quitting must always win, including while an asynchronous connection
 		// operation is pending. Otherwise a stalled helper/API call traps the
 		// user in the alternate screen with no working escape hatch.
-		if m.Type == tea.KeyCtrlC {
+		if m.String() == "ctrl+c" {
 			return a, tea.Quit
 		}
 		if a.connectionPending {
-			if m.Type == tea.KeyEsc {
+			if m.Code == tea.KeyEsc {
 				return a, nil
 			}
 			switch a.screen {
 			case screenServers:
-				if m.Type == tea.KeyEnter || (!a.servers.searching && m.String() == "m") {
+				if m.Code == tea.KeyEnter || (!a.servers.searching && m.String() == "m") {
 					return a, nil
 				}
 			case screenProfiles:
-				if m.Type == tea.KeyEnter || m.String() == "m" || m.String() == "i" {
+				if m.Code == tea.KeyEnter || m.String() == "m" || m.String() == "i" {
 					return a, nil
 				}
 			case screenDashboard:
@@ -298,7 +304,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		if m.Type == tea.KeyEsc {
+		if m.Code == tea.KeyEsc {
 			// While the server list is in search mode, Esc cancels the search
 			// rather than quitting the app.
 			if a.screen == screenServers && a.servers.searching {
@@ -325,6 +331,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.screen = screenAuthMethod
 			return a, nil
 		}
+		a.err = nil
+		return a.updateScreen(msg)
+	case tea.PasteMsg:
 		a.err = nil
 		return a.updateScreen(msg)
 	case profilesLoadedMsg:
@@ -488,6 +497,21 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.err = m.err
 		a.addEvent("error: " + m.err.Error())
+		if m.op == opStatus {
+			a.connectionUnknown = true
+			a.dash.status.State = vpn.StateError
+			a.dash.status.Err = m.err.Error()
+			if m.status != nil && m.status.Protection != nil {
+				a.dash.status.Protection = m.status.Protection
+			} else if previous := a.dash.status.Protection; previous != nil {
+				unknown := *previous
+				unknown.State = protection.EnforcementError
+				unknown.Enforced = false
+				unknown.InspectionAvailable = false
+				a.dash.status.Protection = &unknown
+			}
+			return a, statsTick()
+		}
 		if a.screen == screenLoading {
 			return a.applyStartupPrecedence(nil)
 		}
@@ -745,9 +769,9 @@ func (a App) updateScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m, cmd = a.confirm.Update(msg)
 		a.confirm = m.(profileConfirmModel)
 	case screenProfiles:
-		key, isKey := msg.(tea.KeyMsg)
-		starting := isKey && key.Type == tea.KeyEnter && !a.connectionPending && a.deps.ConnectProfile != nil
-		if isKey && key.Type == tea.KeyEnter && a.connectionPending {
+		key, isKey := msg.(tea.KeyPressMsg)
+		starting := isKey && key.Code == tea.KeyEnter && !a.connectionPending && a.deps.ConnectProfile != nil
+		if isKey && key.Code == tea.KeyEnter && a.connectionPending {
 			return a, nil
 		}
 		epoch := nextConnectionEpoch(a.connectionEpoch)
@@ -769,9 +793,9 @@ func (a App) updateScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m, cmd = a.totp.Update(msg)
 		a.totp = m.(totpModel)
 	case screenServers:
-		key, isKey := msg.(tea.KeyMsg)
-		starting := isKey && key.Type == tea.KeyEnter && !a.connectionPending && a.deps.Connect != nil
-		if isKey && key.Type == tea.KeyEnter && a.connectionPending {
+		key, isKey := msg.(tea.KeyPressMsg)
+		starting := isKey && key.Code == tea.KeyEnter && !a.connectionPending && a.deps.Connect != nil
+		if isKey && key.Code == tea.KeyEnter && a.connectionPending {
 			return a, nil
 		}
 		epoch := nextConnectionEpoch(a.connectionEpoch)
@@ -787,7 +811,7 @@ func (a App) updateScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.connectionPending = true
 		}
 	case screenDashboard:
-		key, isKey := msg.(tea.KeyMsg)
+		key, isKey := msg.(tea.KeyPressMsg)
 		starting := isKey && (key.String() == "d" || key.String() == "q") && !a.connectionPending && a.deps.Disconnect != nil
 		epoch := nextConnectionEpoch(a.connectionEpoch)
 		if starting {

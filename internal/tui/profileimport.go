@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/profile"
 	"proton_vpn_tui/internal/vpn/netcfg"
 )
@@ -40,11 +40,15 @@ func (m profileImportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.openingBrowser = false
 		}
 		return m, nil
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if !m.busy && !m.openingBrowser {
+			m.path += v.Content
+		}
+	case tea.KeyPressMsg:
 		if m.busy || m.openingBrowser {
 			return m, nil
 		}
-		switch v.Type {
+		switch v.Code {
 		case tea.KeyEsc:
 			return m, func() tea.Msg { return chooseMethodMsg{} }
 		case tea.KeyEnter:
@@ -55,14 +59,12 @@ func (m profileImportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.previewCmd()
 		case tea.KeyBackspace, tea.KeyDelete:
 			m.path = trimLastRune(m.path)
-		case tea.KeySpace:
-			m.path += " "
-		case tea.KeyRunes:
-			if m.path == "" && !v.Paste && len(v.Runes) == 1 && v.Runes[0] == 'o' {
+		default:
+			if m.path == "" && v.String() == "o" {
 				m.openingBrowser = true
 				return m, m.openBrowserCmd()
 			}
-			m.path += string(v.Runes)
+			m.path += v.Text
 		}
 	}
 	return m, nil
@@ -82,7 +84,7 @@ func (m profileImportModel) openBrowserCmd() tea.Cmd {
 	return m.openBrowser()
 }
 
-func (m profileImportModel) View() string {
+func (m profileImportModel) View() tea.View {
 	path := m.path
 	if !m.busy && !m.openingBrowser {
 		path += accentStyle.Render("█")
@@ -102,7 +104,7 @@ func (m profileImportModel) View() string {
 	} else if m.busy {
 		lines = append(lines, "", accentStyle.Render("⟳ validating profile..."))
 	}
-	return panel("import", strings.Join(lines, "\n"), 74)
+	return tea.NewView(panel("import", strings.Join(lines, "\n"), 74))
 }
 
 type profileConfirmModel struct {
@@ -122,11 +124,11 @@ func (m profileConfirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		m.profile = v.profile
 		return m, nil
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if m.busy {
 			return m, nil
 		}
-		switch v.Type {
+		switch v.Code {
 		case tea.KeyEsc:
 			return m, func() tea.Msg { return backToImportMsg{} }
 		case tea.KeyEnter:
@@ -144,7 +146,7 @@ func (m profileConfirmModel) saveCmd() tea.Cmd {
 	return m.save(m.profile)
 }
 
-func (m profileConfirmModel) View() string {
+func (m profileConfirmModel) View() tea.View {
 	cfg := m.profile.Config
 	ipv4, ipv6 := netcfg.RouteFamilies(cfg.AllowedIPs)
 	lines := []string{
@@ -164,7 +166,7 @@ func (m profileConfirmModel) View() string {
 	if m.busy {
 		lines = append(lines, "", accentStyle.Render("⟳ saving profile..."))
 	}
-	return panel("preview", strings.Join(lines, "\n"), 78)
+	return tea.NewView(panel("preview", strings.Join(lines, "\n"), 78))
 }
 
 func appendListValues(lines []string, label string, values []string) []string {

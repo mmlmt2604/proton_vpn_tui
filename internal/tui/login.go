@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type loginModel struct {
@@ -20,28 +20,26 @@ func (m loginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case errMsg:
 		m.err = v.err
 		m.busy = false
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if !m.busy {
+			if m.focus == 0 {
+				m.username += v.Content
+			} else {
+				m.password += v.Content
+			}
+		}
+	case tea.KeyPressMsg:
 		if m.busy {
 			return m, nil
 		}
-		switch v.Type {
-		case tea.KeyRunes, tea.KeySpace:
-			s := string(v.Runes)
-			if v.Type == tea.KeySpace {
-				s = " "
-			}
-			if m.focus == 0 {
-				m.username += s
-			} else {
-				m.password += s
-			}
+		switch v.Code {
 		case tea.KeyBackspace:
 			if m.focus == 0 {
 				m.username = trimLastRune(m.username)
 			} else {
 				m.password = trimLastRune(m.password)
 			}
-		case tea.KeyTab, tea.KeyShiftTab, tea.KeyUp, tea.KeyDown:
+		case tea.KeyTab, tea.KeyUp, tea.KeyDown:
 			m.focus = 1 - m.focus
 		case tea.KeyEnter:
 			if m.username != "" && m.password != "" {
@@ -49,6 +47,12 @@ func (m loginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.submitCmd()
 			}
 			m.focus = 1
+		default:
+			if m.focus == 0 {
+				m.username += v.Text
+			} else {
+				m.password += v.Text
+			}
 		}
 	}
 	return m, nil
@@ -71,7 +75,7 @@ func trimLastRune(s string) string {
 
 func (m loginModel) Init() tea.Cmd { return nil }
 
-func (m loginModel) View() string {
+func (m loginModel) View() tea.View {
 	field := func(i int, label, value string) string {
 		cursor := "  "
 		lbl := dimStyle.Render(label)
@@ -90,5 +94,5 @@ func (m loginModel) View() string {
 	if m.busy {
 		b.WriteString("\n\n" + accentStyle.Render("⟳ signing in..."))
 	}
-	return panel("login", b.String(), 46)
+	return tea.NewView(panel("login", b.String(), 46))
 }

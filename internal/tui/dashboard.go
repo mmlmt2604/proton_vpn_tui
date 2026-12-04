@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"proton_vpn_tui/internal/api"
 	"proton_vpn_tui/internal/diag"
 	"proton_vpn_tui/internal/vpn"
@@ -114,7 +114,7 @@ func (m dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case leakMsg:
 		m.leak, m.leakErr, m.hasLeak = v.rep, v.err, true
 		m.leakBusy = false
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if !m.connected {
 			return m, nil
 		}
@@ -146,7 +146,7 @@ func (m dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m dashboardModel) Init() tea.Cmd { return nil }
 
-func (m dashboardModel) View() string {
+func (m dashboardModel) View() tea.View {
 	w := m.width
 	if w <= 0 {
 		w = 84
@@ -167,13 +167,13 @@ func (m dashboardModel) View() string {
 		top := lipgloss.JoinHorizontal(lipgloss.Top,
 			panel("connection", conn, left),
 			panel("security", sec, right))
-		return top + "\n" + panel("network", m.networkView(w-4), w)
+		return tea.NewView(top + "\n" + panel("network", m.networkView(w-4), w))
 	case vpn.StateConnecting:
-		return accentStyle.Render("⟳ Connecting...")
+		return tea.NewView(accentStyle.Render("⟳ Connecting..."))
 	case vpn.StateError:
-		return badStyle.Render("✗ Error: " + st.Err)
+		return tea.NewView(badStyle.Render("✗ Error: " + st.Err))
 	default:
-		return dimStyle.Render("Disconnected")
+		return tea.NewView(dimStyle.Render("Disconnected"))
 	}
 }
 
@@ -337,6 +337,10 @@ func (m dashboardModel) latencyView() string {
 func (m dashboardModel) securityView() string {
 	var b strings.Builder
 	b.WriteString(m.publicIPView() + "\n")
+	if p := m.status.Protection; p != nil {
+		b.WriteString("Persistent protection: " + string(p.State) + "\n")
+		b.WriteString(dimStyle.Render("Restart protection: "+p.BootProtection) + "\n")
+	}
 	switch {
 	case m.leakBusy:
 		b.WriteString(accentStyle.Render("⟳ Leak check: running..."))

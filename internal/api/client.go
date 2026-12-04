@@ -39,11 +39,11 @@ type Client struct {
 	baseURL         string
 	httpClient      *http.Client
 	sess            *Session
-	onSessionUpdate func(Session)
+	onSessionUpdate func(Session) error
 	srp             srpGenerator
 }
 
-func NewClient(baseURL string, sess *Session, onSessionUpdate func(Session)) *Client {
+func NewClient(baseURL string, sess *Session, onSessionUpdate func(Session) error) *Client {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
@@ -126,7 +126,9 @@ func (c *Client) refresh(ctx context.Context) error {
 	}
 	c.sess.SavedAt = time.Now()
 	if c.onSessionUpdate != nil {
-		c.onSessionUpdate(*c.sess)
+		if err := c.onSessionUpdate(*c.sess); err != nil {
+			return fmt.Errorf("persist refreshed session: %w", err)
+		}
 	}
 	return nil
 }

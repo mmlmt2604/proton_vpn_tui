@@ -91,8 +91,9 @@ type importAnotherMsg struct{}
 type chooseMethodMsg struct{}
 
 type errMsg struct {
-	err   error
-	fatal bool
-	op    asyncOp
-	epoch uint64
+	status *vpn.ConnectionStatus
+	err    error
+	fatal  bool
+	op     asyncOp
+	epoch  uint64
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 
+	"proton_vpn_tui/internal/protection"
 	"proton_vpn_tui/internal/vpn"
 )
 
@@ -16,15 +17,16 @@ type Request struct {
 }
 
 type Response struct {
-	ID     int                   `json:"id"`
-	OK     bool                  `json:"ok"`
-	Err    string                `json:"err,omitempty"`
-	Status *vpn.ConnectionStatus `json:"status,omitempty"`
+	ID         int                   `json:"id"`
+	OK         bool                  `json:"ok"`
+	Err        string                `json:"err,omitempty"`
+	Status     *vpn.ConnectionStatus `json:"status,omitempty"`
+	Protection *protection.Status    `json:"protection,omitempty"`
 }
 
 func ValidateOp(op string) error {
 	switch op {
-	case "up", "down", "status", "detach", "shutdown":
+	case "up", "down", "status", "detach", "shutdown", "protection-enable", "protection-disable", "protection-status":
 		return nil
 	default:
 		return errors.New("unknown op")

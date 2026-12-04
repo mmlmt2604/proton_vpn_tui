@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"proton_vpn_tui/internal/api"
 	"proton_vpn_tui/internal/profile"
 	"proton_vpn_tui/internal/vpn"
@@ -56,7 +56,7 @@ func TestApp_StartupProfilesTakePrecedenceOverAPISession(t *testing.T) {
 	if publicIPLoads != 1 {
 		t.Fatalf("public IP baseline loads = %d, want 1", publicIPLoads)
 	}
-	view := app.View()
+	view := app.View().Content
 	if !strings.Contains(view, "imported WireGuard profiles") || strings.Contains(view, "logged in as") {
 		t.Fatalf("imported-mode header is misleading:\n%s", view)
 	}
@@ -87,7 +87,7 @@ func TestApp_StartupAPISessionUsedWhenNoProfilesExist(t *testing.T) {
 	if len(app.servers.servers) != 1 || app.servers.servers[0].Name != "NL#1" {
 		t.Fatalf("servers = %#v", app.servers.servers)
 	}
-	if view := app.View(); !strings.Contains(view, "logged in as api-user") {
+	if view := app.View().Content; !strings.Contains(view, "logged in as api-user") {
 		t.Fatalf("API header = %q", view)
 	}
 }
@@ -103,7 +103,7 @@ func TestApp_StartupWithoutProfilesOrSessionShowsMethodChooser(t *testing.T) {
 		t.Fatalf("screen = %v, want auth method", app.screen)
 	}
 	for _, want := range []string{"Set up Proton VPN", "Recommended", "Advanced / unofficial"} {
-		if view := app.View(); !strings.Contains(view, want) {
+		if view := app.View().Content; !strings.Contains(view, want) {
 			t.Fatalf("chooser missing %q:\n%s", want, view)
 		}
 	}
@@ -139,8 +139,8 @@ func TestApp_StartupProfileLoadErrorFallsBackWithoutStayingBusy(t *testing.T) {
 	if app.screen != screenAuthMethod {
 		t.Fatalf("screen = %v, want auth method fallback", app.screen)
 	}
-	if app.err == nil || !strings.Contains(app.View(), "profiles unavailable") {
-		t.Fatalf("profile-load error not surfaced: err=%v view=%q", app.err, app.View())
+	if app.err == nil || !strings.Contains(app.View().Content, "profiles unavailable") {
+		t.Fatalf("profile-load error not surfaced: err=%v view=%q", app.err, app.View().Content)
 	}
 }
 
@@ -158,15 +158,15 @@ func TestApp_ImportedProfileOnboardingFlow(t *testing.T) {
 	})
 	app, _ = updateApp(t, app, profilesLoadedMsg{})
 
-	app, cmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, cmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, cmd())
 	if app.screen != screenImport || app.selection != selectionProfiles {
 		t.Fatalf("screen/selection = %v/%v, want import/profile mode", app.screen, app.selection)
 	}
 
 	const path = "/tmp/nl.conf"
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(path), Paste: true})
-	app, cmd = updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.PasteMsg{Content: path})
+	app, cmd = updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil || !app.profileImport.busy {
 		t.Fatalf("preview cmd=%v busy=%v", cmd != nil, app.profileImport.busy)
 	}
@@ -175,7 +175,7 @@ func TestApp_ImportedProfileOnboardingFlow(t *testing.T) {
 		t.Fatalf("path=%q screen=%v import busy=%v", previewPath, app.screen, app.profileImport.busy)
 	}
 
-	app, cmd = updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, cmd = updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil || !app.confirm.busy {
 		t.Fatalf("save cmd=%v busy=%v", cmd != nil, app.confirm.busy)
 	}
@@ -183,7 +183,7 @@ func TestApp_ImportedProfileOnboardingFlow(t *testing.T) {
 	if app.screen != screenProfiles || app.confirm.busy || len(app.profiles.profiles) != 1 {
 		t.Fatalf("screen=%v confirm busy=%v profiles=%d", app.screen, app.confirm.busy, len(app.profiles.profiles))
 	}
-	if view := app.View(); !strings.Contains(view, "imported WireGuard profiles") || strings.Contains(view, p.Config.PrivateKey) {
+	if view := app.View().Content; !strings.Contains(view, "imported WireGuard profiles") || strings.Contains(view, p.Config.PrivateKey) {
 		t.Fatalf("profile list header/view unsafe:\n%s", view)
 	}
 }
@@ -191,13 +191,13 @@ func TestApp_ImportedProfileOnboardingFlow(t *testing.T) {
 func TestApp_LegacyLoginFlowRemainsAvailable(t *testing.T) {
 	app := NewApp(Deps{})
 	app, _ = updateApp(t, app, profilesLoadedMsg{})
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyDown})
-	app, cmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyDown})
+	app, cmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, cmd())
 	if app.screen != screenLogin || app.selection != selectionAPI {
 		t.Fatalf("screen/selection = %v/%v, want login/API mode", app.screen, app.selection)
 	}
-	if view := app.View(); !strings.Contains(view, "Advanced / unofficial") {
+	if view := app.View().Content; !strings.Contains(view, "Advanced / unofficial") {
 		t.Fatalf("legacy login notice missing:\n%s", view)
 	}
 
@@ -214,7 +214,7 @@ func TestApp_LegacyLoginFlowRemainsAvailable(t *testing.T) {
 func TestApp_APIServerListMethodKeyOpensChooser(t *testing.T) {
 	app := NewApp(Deps{StartLoggedIn: true, Username: "api-user"})
 	app, _ = updateApp(t, app, profilesLoadedMsg{})
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	app, _ = updateApp(t, app, tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if app.screen != screenAuthMethod {
 		t.Fatalf("screen = %v, want auth method", app.screen)
 	}
@@ -237,10 +237,10 @@ func TestApp_StaleConnectAndStatusErrorsDoNotClearProfilePreview(t *testing.T) {
 	}
 	app := NewApp(deps)
 	app, _ = updateApp(t, app, profilesLoadedMsg{})
-	app, cmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, cmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, cmd())
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/tmp/nl.conf"), Paste: true})
-	app, previewCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.PasteMsg{Content: "/tmp/nl.conf"})
+	app, previewCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if previewCmd == nil || !app.profileImport.busy {
 		t.Fatalf("preview cmd=%v busy=%v", previewCmd != nil, app.profileImport.busy)
 	}
@@ -267,10 +267,10 @@ func TestApp_StaleProfileOperationErrorsDoNotClearActiveImportOperation(t *testi
 	}
 	app := NewApp(deps)
 	app, _ = updateApp(t, app, profilesLoadedMsg{})
-	app, cmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, cmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, cmd())
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/tmp/nl.conf"), Paste: true})
-	app, previewCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.PasteMsg{Content: "/tmp/nl.conf"})
+	app, previewCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if previewCmd == nil || !app.profileImport.busy {
 		t.Fatalf("preview cmd=%v busy=%v", previewCmd != nil, app.profileImport.busy)
 	}
@@ -282,7 +282,7 @@ func TestApp_StaleProfileOperationErrorsDoNotClearActiveImportOperation(t *testi
 
 	app.profileImport.busy = false
 	app.profileImport.path = ""
-	app, browserCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	app, browserCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'o', Text: "o"})
 	if browserCmd == nil || !app.profileImport.openingBrowser {
 		t.Fatalf("browser cmd=%v opening=%v", browserCmd != nil, app.profileImport.openingBrowser)
 	}
@@ -314,18 +314,18 @@ func TestApp_ConfirmationEscapeReturnsToImportWithRetainedPath(t *testing.T) {
 		return preview, nil
 	}})
 	app, _ = updateApp(t, app, profilesLoadedMsg{profiles: []profile.Profile{existing}})
-	app, importCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	app, importCmd := updateApp(t, app, tea.KeyPressMsg{Code: 'i', Text: "i"})
 	app, _ = updateApp(t, app, importCmd())
 
 	const path = "/tmp/another.conf"
-	app, _ = updateApp(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(path), Paste: true})
-	app, previewCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app, _ = updateApp(t, app, tea.PasteMsg{Content: path})
+	app, previewCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	app, _ = updateApp(t, app, previewCmd())
 	if app.screen != screenConfirm {
 		t.Fatalf("screen = %v, want confirmation", app.screen)
 	}
 
-	app, backCmd := updateApp(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	app, backCmd := updateApp(t, app, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if backCmd == nil {
 		t.Fatal("confirmation Esc returned nil command")
 	}
@@ -356,7 +356,7 @@ func TestAppTransitionsLoginToTOTPToServersToDashboard(t *testing.T) {
 
 func TestApp_CtrlCQuits(t *testing.T) {
 	app := NewApp(Deps{})
-	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, cmd := app.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if cmd == nil {
 		t.Fatal("expected quit cmd")
 	}
@@ -380,7 +380,7 @@ func TestApp_CtrlCQuitsBeforeDisconnectingOnDashboard(t *testing.T) {
 		t.Fatalf("screen = %v, want dashboard", app.screen)
 	}
 
-	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, cmd := app.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if cmd == nil {
 		t.Fatal("expected quit cmd")
 	}
@@ -406,7 +406,7 @@ func TestApp_DelegatesKeysToActiveScreen(t *testing.T) {
 	app := NewApp(Deps{})
 	model, _ := app.Update(loginDoneMsg{res: api.LoginResult{NeedTwoFactor: true}})
 	app = model.(App)
-	model, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	model, _ = app.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	app = model.(App)
 	if app.totp.code != "4" {
 		t.Fatalf("totp.code = %q", app.totp.code)
@@ -415,12 +415,12 @@ func TestApp_DelegatesKeysToActiveScreen(t *testing.T) {
 
 func TestApp_ViewShowsActiveScreen(t *testing.T) {
 	app := NewApp(Deps{})
-	if v := app.View(); !strings.Contains(v, "loading profiles") {
+	if v := app.View().Content; !strings.Contains(v, "loading profiles") {
 		t.Fatalf("loading view = %q", v)
 	}
 	model, _ := app.Update(chooseLegacyLoginMsg{})
 	app = model.(App)
-	if v := app.View(); !strings.Contains(v, "login") {
+	if v := app.View().Content; !strings.Contains(v, "login") {
 		t.Fatalf("login view = %q", v)
 	}
 }
@@ -436,15 +436,15 @@ func TestAppErrorPath(t *testing.T) {
 
 func TestLogin_TypingFillsFields(t *testing.T) {
 	var m tea.Model = loginModel{}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ab")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("pw")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "ab"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "pw"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	lm := m.(loginModel)
 	if lm.username != "ab" || lm.password != "p" {
 		t.Fatalf("username=%q password=%q", lm.username, lm.password)
 	}
-	if v := lm.View(); strings.Contains(v, "p") && strings.Contains(v, "Password: p") {
+	if v := lm.View().Content; strings.Contains(v, "p") && strings.Contains(v, "Password: p") {
 		t.Fatalf("password not masked: %q", v)
 	}
 }
@@ -474,18 +474,18 @@ func TestApp_LoginSuccessLoadsServers(t *testing.T) {
 	if len(app.servers.servers) != 1 || app.servers.acct.MaxTier != 2 {
 		t.Fatalf("servers = %+v acct = %+v", app.servers.servers, app.servers.acct)
 	}
-	if v := app.View(); !strings.Contains(v, "NL#1") {
+	if v := app.View().Content; !strings.Contains(v, "NL#1") {
 		t.Fatalf("view = %q", v)
 	}
 }
 
 func TestServerList_Navigation(t *testing.T) {
 	m := serverListModel{servers: []api.LogicalServer{{Name: "a"}, {Name: "b"}}}
-	got, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	got, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if got.(serverListModel).index != 1 {
 		t.Fatalf("index = %d", got.(serverListModel).index)
 	}
-	got, _ = got.(serverListModel).Update(tea.KeyMsg{Type: tea.KeyDown})
+	got, _ = got.(serverListModel).Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if got.(serverListModel).index != 1 {
 		t.Fatalf("index clamped = %d", got.(serverListModel).index)
 	}
@@ -493,7 +493,7 @@ func TestServerList_Navigation(t *testing.T) {
 
 func TestLogin_SubmitEmitsCmd(t *testing.T) {
 	m := loginModel{username: "u", password: "p"}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("expected cmd")
 	}
@@ -509,7 +509,7 @@ func TestLogin_ShowsAPIError(t *testing.T) {
 
 func TestTOTP_RejectsNonDigits(t *testing.T) {
 	m := totpModel{}
-	got, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	got, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	if got.(totpModel).code != "" {
 		t.Fatal("accepted non-digit")
 	}
@@ -517,7 +517,7 @@ func TestTOTP_RejectsNonDigits(t *testing.T) {
 
 func TestServerList_TierLockBlocksConnect(t *testing.T) {
 	m := serverListModel{acct: api.VPNAccount{MaxTier: 0}, servers: []api.LogicalServer{{Name: "plus", Tier: 2}}}
-	got, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	got, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd != nil {
 		t.Fatal("tier locked server emitted command")
 	}
@@ -548,7 +548,7 @@ func TestDashboard_RatesComputedFromDeltas(t *testing.T) {
 
 func TestQuit_DisconnectsFirst(t *testing.T) {
 	m := dashboardModel{connected: true}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if cmd == nil {
 		t.Fatal("expected disconnect cmd")
 	}

@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type authMethodModel struct {
@@ -13,16 +13,16 @@ type authMethodModel struct {
 func (m authMethodModel) Init() tea.Cmd { return nil }
 
 func (m authMethodModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
 	switch {
-	case key.Type == tea.KeyUp || key.String() == "k":
+	case key.Code == tea.KeyUp || key.String() == "k":
 		m.index = 0
-	case key.Type == tea.KeyDown || key.String() == "j":
+	case key.Code == tea.KeyDown || key.String() == "j":
 		m.index = 1
-	case key.Type == tea.KeyEnter:
+	case key.Code == tea.KeyEnter:
 		if m.index == 1 {
 			return m, func() tea.Msg { return chooseLegacyLoginMsg{} }
 		}
@@ -31,7 +31,7 @@ func (m authMethodModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m authMethodModel) View() string {
+func (m authMethodModel) View() tea.View {
 	options := []struct {
 		label string
 		note  string
@@ -49,5 +49,5 @@ func (m authMethodModel) View() string {
 		}
 		lines = append(lines, cursor+label+"    "+dimStyle.Render(option.note))
 	}
-	return panel("setup", strings.Join(lines, "\n"), 62)
+	return tea.NewView(panel("setup", strings.Join(lines, "\n"), 62))
 }

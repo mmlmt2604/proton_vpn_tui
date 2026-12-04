@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -27,5 +28,24 @@ func TestAcquireHelperLockSerializesEngineOwners(t *testing.T) {
 	}
 	if err := replacement.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A root CLI command can create the runtime directory 0700 before the helper
+// starts, which would hide the socket from the authorized user.
+func TestPrepareHelperRuntimeDirRepairsRestrictiveMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pvpn")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareHelperRuntimeDir(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("mode = %o, want 755", got)
 	}
 }
