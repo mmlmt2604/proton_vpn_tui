@@ -115,18 +115,32 @@ func (m dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.leak, m.leakErr, m.hasLeak = v.rep, v.err, true
 		m.leakBusy = false
 	case tea.KeyMsg:
-		if !m.connected {
+		if !m.connected && !m.status.Protection.IsStrict() {
 			return m, nil
 		}
 		switch v.String() {
-		case "d", "q":
+		case "d":
 			if m.disconnect != nil {
 				return m, m.disconnect()
 			}
 			return m, fakeCmd()
-		case "s":
+		case "q":
+			if !m.connected || m.status.Protection.IsStrict() {
+				return m, nil
+			}
+			if m.disconnect != nil {
+				return m, m.disconnect()
+			}
+			return m, fakeCmd()
+		case "s", "r":
+			if v.String() == "r" && m.connected {
+				return m, nil
+			}
 			return m, func() tea.Msg { return switchServersMsg{} }
 		case "l":
+			if !m.connected {
+				return m, nil
+			}
 			m.leakBusy = true
 			var cmds []tea.Cmd
 			if m.checkLeaks != nil {
@@ -171,8 +185,34 @@ func (m dashboardModel) View() string {
 	case vpn.StateConnecting:
 		return accentStyle.Render("⟳ Connecting...")
 	case vpn.StateError:
+		if st.Protection == vpn.ProtectionBlocked {
+			msg := warnStyle.Render("■ Traffic blocked") + "\n" + badStyle.Render("✗ Error: "+st.Err)
+			if st.ProtectionDetail != "" {
+				msg += "\n" + dimStyle.Render(st.ProtectionDetail)
+			}
+			msg += "\n" + dimStyle.Render("press s/r to reconnect or d to disconnect and release the kill switch")
+			return panel("protection", msg, w)
+		}
+		if st.Protection == vpn.ProtectionUnknown {
+			msg := badStyle.Render("✗ Protection unknown") + "\n" + badStyle.Render("✗ Error: "+st.Err)
+			if st.ProtectionDetail != "" {
+				msg += "\n" + dimStyle.Render(st.ProtectionDetail)
+			}
+			return panel("protection", msg, w)
+		}
 		return badStyle.Render("✗ Error: " + st.Err)
 	default:
+		if st.Protection == vpn.ProtectionBlocked {
+			msg := warnStyle.Render("■ Traffic blocked")
+			if st.ProtectionDetail != "" {
+				msg += "\n" + dimStyle.Render(st.ProtectionDetail)
+			}
+			msg += "\n" + dimStyle.Render("press s/r to reconnect or d to disconnect and release the kill switch")
+			return panel("protection", msg, w)
+		}
+		if st.Protection == vpn.ProtectionUnknown {
+			return panel("protection", badStyle.Render("✗ Protection unknown"), w)
+		}
 		return dimStyle.Render("Disconnected")
 	}
 }
@@ -336,6 +376,7 @@ func (m dashboardModel) latencyView() string {
 
 func (m dashboardModel) securityView() string {
 	var b strings.Builder
+	b.WriteString(m.protectionView() + "\n")
 	b.WriteString(m.publicIPView() + "\n")
 	switch {
 	case m.leakBusy:
@@ -369,6 +410,19 @@ func dnsLeakRoutesView(routes []diag.DNSLeakRoute) string {
 		items = append(items, route.Resolver+" via "+route.Interface)
 	}
 	return strings.Join(items, ", ")
+}
+
+func (m dashboardModel) protectionView() string {
+	switch m.status.Protection.Normalized() {
+	case vpn.ProtectionArmed:
+		return goodStyle.Render("✓ Kill switch: strict (armed)")
+	case vpn.ProtectionBlocked:
+		return warnStyle.Render("■ Kill switch: Traffic blocked")
+	case vpn.ProtectionUnknown:
+		return badStyle.Render("✗ Kill switch: Protection unknown")
+	default:
+		return dimStyle.Render("• Kill switch: standard (route fallback)")
+	}
 }
 
 // publicIPView verifies the tunnel actually changed the egress address by

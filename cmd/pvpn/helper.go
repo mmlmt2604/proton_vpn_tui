@@ -113,9 +113,14 @@ func runHelperDaemon(socket string, allowedUID int, readyFD int) int {
 
 	engine := vpn.NewEngine(env)
 	// Only the process holding the global engine lock may inspect or reconcile
-	// the shared interface, routes, DNS, and recovery journal.
+	// the shared interface, routes, DNS, and recovery journal. When strict
+	// protection is active or unknown, keep the socket open even on cleanup
+	// failure so status and disconnect recovery remain reachable.
 	if err := engine.ReconcileStaleState(); err != nil {
-		return fail("reconcile stale VPN state:", err)
+		fmt.Fprintln(out, "reconcile stale VPN state:", err)
+		if !engine.NeedsRecoverySocket() {
+			return 1
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {

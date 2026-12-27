@@ -29,6 +29,10 @@ type Deps struct {
 	// allowing an in-flight connect or disconnect to stop with the UI.
 	OperationContext context.Context
 	StartLoggedIn    bool
+	// StrictKillSwitch enables opt-in strict session protection for this TUI
+	// invocation. Active strict sessions reported by the helper are also
+	// inherited automatically regardless of this flag.
+	StrictKillSwitch bool
 	// Username identifies the already-signed-in account when StartLoggedIn is
 	// set; after an in-app login it comes from the login result instead.
 	Username       string
@@ -99,7 +103,22 @@ func (d Deps) disconnectCmd(epoch uint64) tea.Cmd {
 		if err := d.Disconnect(ctx); err != nil {
 			return d.operationFailure(ctx, err, opDisconnect, epoch)
 		}
-		return connStatusMsg{st: vpn.ConnectionStatus{State: vpn.StateDisconnected}, op: opDisconnect, epoch: epoch}
+		return connStatusMsg{st: vpn.ConnectionStatus{State: vpn.StateDisconnected, Protection: vpn.ProtectionStandard}, op: opDisconnect, epoch: epoch}
+	}
+}
+
+func (d Deps) startupStatusCmd(epoch uint64) tea.Cmd {
+	if d.Status == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := d.operationContext()
+		defer cancel()
+		st, err := d.Status(ctx)
+		if err != nil {
+			return errMsg{err: err, op: opStartupStatus, epoch: epoch}
+		}
+		return connStatusMsg{st: st, op: opStartupStatus, epoch: epoch}
 	}
 }
 

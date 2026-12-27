@@ -115,6 +115,7 @@ func ensureTUIHelper(ctx context.Context, out io.Writer, ops helperPreflightOps)
 
 type tuiRuntime struct {
 	Detect    func() (platform.Env, error)
+	LookPath  func(string) (string, error)
 	Preflight func(context.Context, io.Writer) error
 	Run       func(tui.Deps) error
 }
@@ -165,6 +166,7 @@ func productionTUIRuntime() tuiRuntime {
 		Detect: func() (platform.Env, error) {
 			return platform.Detect(platform.RootFS(), platform.OSExecProbe{})
 		},
+		LookPath: exec.LookPath,
 		Preflight: func(ctx context.Context, out io.Writer) error {
 			return ensureTUIHelper(ctx, out, helperPreflightOps{
 				Dial: func(ctx context.Context) (bootstrapHelper, error) {
@@ -187,6 +189,7 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 	fsFlag := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fsFlag.SetOutput(io.Discard)
 	baseURL := fsFlag.String("base-url", api.DefaultBaseURL, "Proton API base URL")
+	killSwitch := fsFlag.Bool("kill-switch", false, "enable strict session kill switch until explicit disconnect")
 	if err := fsFlag.Parse(args); err != nil {
 		fmt.Fprintln(out, err)
 		return 2
@@ -199,13 +202,24 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 		fmt.Fprintln(out, err)
 		return 1
 	}
+	if *killSwitch {
+		lookPath := runtime.LookPath
+		if lookPath == nil {
+			lookPath = exec.LookPath
+		}
+		if err := validateStrictEnvironment(env, lookPath); err != nil {
+			fmt.Fprintln(out, err)
+			return 1
+		}
+		fmt.Fprintln(out, strictKillSwitchWarning)
+	}
 	if err := runtime.Preflight(context.Background(), out); err != nil {
 		fmt.Fprintln(out, err)
 		return 1
 	}
 	st := store.Open()
 	profiles := profile.NewStore(profileStoreDir())
-	deps := tui.Deps{}
+	deps := tui.Deps{StrictKillSwitch: *killSwitch}
 	var client *api.Client
 	if sess, err := st.LoadSession(); err == nil && sess.AccessToken != "" {
 		client = api.NewClient(*baseURL, sess, func(s api.Session) { _ = st.SaveSession(s) })
@@ -244,6 +258,15 @@ func runTuiWithRuntime(args []string, out io.Writer, runtime tuiRuntime) int {
 		h, err := helper.Dial(ctx)
 		if err != nil {
 			return vpn.ConnectionStatus{}, err
+		}
+		strict := *killSwitch
+		if !strict {
+			if cur, err := h.Status(ctx); err == nil && cur.Protection.IsStrict() {
+				strict = true
+			}
+		}
+		if strict {
+			return connectStrictOwnedTunnel(ctx, cfg, h)
 		}
 		return bringUpOwnedTunnel(ctx, cfg, h)
 	}
@@ -438,11 +461,12 @@ func runDoctor(args []string, out io.Writer) int {
 	bin, _ := os.Executable()
 	report := platform.RuntimeReport(env, bin)
 	tools := map[string]bool{}
-	for _, name := range []string{"wg", "wireguard-go", "ip", "resolvectl", "modprobe"} {
+	for _, name := range []string{"wg", "wireguard-go", "ip", "nft", "resolvectl", "modprobe"} {
 		_, err := exec.LookPath(name)
 		tools[name] = err == nil
 	}
 	report["tools"] = tools
+	report["strict_kill_switch_supported"] = env.Kind == platform.EnvLinux && tools["nft"]
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(report); err != nil {
