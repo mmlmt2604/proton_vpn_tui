@@ -39,9 +39,7 @@ func TestHelperStartupPreservesTerminalSettings(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("must run as a non-root user so pvpn spawns the helper through sudo")
 	}
-	if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
-		t.Skipf("passwordless sudo is required: %v", err)
-	}
+	requirePasswordlessSudo(t)
 
 	tmpDir := t.TempDir()
 	binPath := filepath.Join(tmpDir, "pvpn")
@@ -58,13 +56,39 @@ func TestHelperStartupPreservesTerminalSettings(t *testing.T) {
 		stopExistingHelpers(t)
 	})
 
-	t.Run("cold_start_spawns_helper", func(t *testing.T) {
+	if !t.Run("cold_start_spawns_helper", func(t *testing.T) {
 		runTUIInPTYAndAssert(t, binPath, sockPath, configDir)
-	})
+	}) {
+		return
+	}
 
 	t.Run("warm_start_reuses_helper", func(t *testing.T) {
 		runTUIInPTYAndAssert(t, binPath, sockPath, configDir)
 	})
+}
+
+func attachPTY(cmd *exec.Cmd, slave *os.File) {
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	cmd.Stderr = slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+}
+
+func requirePasswordlessSudo(t *testing.T) {
+	t.Helper()
+	// The invoking terminal may have a cached sudo ticket that the TUI's
+	// fresh controlling terminal won't share. Check before stopping helpers.
+	master, slave, err := openPTY()
+	if err != nil {
+		t.Fatalf("open sudo probe pty: %v", err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	cmd := exec.Command("sudo", "-n", "true")
+	attachPTY(cmd, slave)
+	if err := cmd.Run(); err != nil {
+		t.Skipf("passwordless sudo is required on a fresh PTY (sudo -n true: %v)", err)
+	}
 }
 
 func runTUIInPTYAndAssert(t *testing.T, binPath, sockPath, configDir string) {
@@ -90,19 +114,12 @@ func runTUIInPTYAndAssert(t *testing.T, binPath, sockPath, configDir string) {
 	}
 
 	cmd := exec.Command(binPath, "tui")
-	cmd.Stdin = slave
-	cmd.Stdout = slave
-	cmd.Stderr = slave
+	attachPTY(cmd, slave)
 	cmd.Env = append(os.Environ(),
 		"PVPN_HELPER_SOCKET="+sockPath,
 		"XDG_CONFIG_HOME="+configDir,
 		"TERM=xterm-256color",
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid:  true,
-		Setctty: true,
-		Ctty:    0,
-	}
 
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start pvpn tui: %v", err)
