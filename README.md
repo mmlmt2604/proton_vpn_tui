@@ -92,7 +92,7 @@ pvpn login                       Experimental Proton API login
 pvpn servers                     List servers available to the account
 pvpn connect <country|server>    Connect by country code or exact server name
 pvpn genconf <server>            Generate a WireGuard configuration
-pvpn helper                      Run the privileged helper manually
+pvpn helper                      Start the privileged helper in the background
 ```
 
 For example, `pvpn connect NL` selects the least-loaded accessible server in the Netherlands, while `pvpn connect 'NL#42'` requests an exact logical server.
@@ -125,6 +125,8 @@ Review the source and the imported configuration before trusting the project wit
 `pvpn` creates a `pvpn0` WireGuard interface and configures wg-quick-style policy routes. It prefers the in-kernel WireGuard implementation and falls back to `wireguard-go`. DNS is applied with `resolvectl` on systemd-resolved hosts or by temporarily managing `resolv.conf` elsewhere.
 
 All tunnel-control commands, including commands launched as root, use one privileged helper that listens on `/run/pvpn/helper.sock` (override with `PVPN_HELPER_SOCKET`). A machine-wide lock at `/run/pvpn/engine.lock` prevents alternate socket paths from creating competing network owners. The helper validates the connecting user's UID with `SO_PEERCRED`, and the tunnel remains active after the CLI exits.
+
+Running `sudo pvpn helper` starts the helper in the background and returns once the socket is ready. To stop the helper, run `sudo pkill -f '[p]vpn helper'`. Stopping the helper can drop an active tunnel.
 
 ## Development
 
