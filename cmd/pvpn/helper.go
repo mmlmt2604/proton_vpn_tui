@@ -117,8 +117,9 @@ func runHelperDaemon(socket string, allowedUID int, readyFD int) int {
 	// protection is active or unknown, keep the socket open even on cleanup
 	// failure so status and disconnect recovery remain reachable.
 	if err := engine.ReconcileStaleState(); err != nil {
-		fmt.Fprintln(out, "reconcile stale VPN state:", err)
+		fmt.Fprintln(&startupBuf, "reconcile stale VPN state:", err)
 		if !engine.NeedsRecoverySocket() {
+			sendReport(false)
 			return 1
 		}
 	}
