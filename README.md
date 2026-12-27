@@ -136,6 +136,8 @@ Review the source and the imported configuration before trusting the project wit
 
 All tunnel-control commands, including commands launched as root, use one privileged helper that listens on `/run/pvpn/helper.sock` (override with `PVPN_HELPER_SOCKET`). A machine-wide lock at `/run/pvpn/engine.lock` prevents alternate socket paths from creating competing network owners. The helper validates the connecting user's UID with `SO_PEERCRED`, and the tunnel remains active after the CLI exits.
 
+Running `sudo pvpn helper` starts the helper in the background and returns once the socket is ready. To stop the helper, run `sudo pkill -f '[p]vpn helper'`. Stopping the helper can drop an active tunnel.
+
 ## Development
 
 Run the unit test suite and static checks with:

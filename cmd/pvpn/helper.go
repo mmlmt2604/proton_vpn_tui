@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,35 +25,89 @@ func runHelper(args []string, out io.Writer) int {
 	fsFlag.SetOutput(io.Discard)
 	socket := fsFlag.String("socket", helper.SocketPath(), "unix socket path")
 	allowedUID := fsFlag.Int("allowed-uid", defaultAllowedUID(), "client UID allowed to control the tunnel")
+	readyFD := fsFlag.Int("ready-fd", -1, "internal readiness pipe file descriptor")
 	if err := fsFlag.Parse(args); err != nil {
 		fmt.Fprintln(out, err)
 		return 2
+	}
+	if *readyFD >= 0 {
+		return runHelperDaemon(*socket, *allowedUID, *readyFD)
 	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(out, "helper must run as root (try: sudo pvpn helper)")
 		return 1
 	}
-	env, err := platform.Detect(platform.RootFS(), platform.OSExecProbe{})
+	exe, err := os.Executable()
 	if err != nil {
 		fmt.Fprintln(out, err)
 		return 1
 	}
-	if err := platform.UnsupportedError(env); err != nil {
-		fmt.Fprintln(out, err)
+	return launchHelperDaemon(helperLaunchConfig{
+		exe: exe,
+		args: []string{
+			"helper",
+			"--socket", *socket,
+			"--allowed-uid", strconv.Itoa(*allowedUID),
+			"--ready-fd", "3",
+		},
+		timeout: helperLaunchTimeout,
+	}, out)
+}
+
+func runHelperDaemon(socket string, allowedUID int, readyFD int) int {
+	// Mark the readiness pipe close-on-exec before any other work so child
+	// processes (such as wireguard-go) cannot inherit it and hold it open.
+	readyPipe, err := openReadyPipe(readyFD)
+	if err != nil {
 		return 1
 	}
-	if err := os.MkdirAll(filepath.Dir(helper.EngineLockPath), 0o755); err != nil {
-		fmt.Fprintln(out, err)
+	defer func() {
+		if readyPipe != nil {
+			_ = readyPipe.Close()
+		}
+	}()
+
+	var startupBuf bytes.Buffer
+	sendReport := func(ready bool) {
+		if readyPipe == nil {
+			return
+		}
+		// Ignore write errors because the launcher may have timed out and closed
+		// the read end of the pipe.
+		_ = writeStartupReport(readyPipe, startupReport{
+			Ready:  ready,
+			Output: startupBuf.String(),
+		})
+		_ = readyPipe.Close()
+		readyPipe = nil
+	}
+	fail := func(args ...any) int {
+		fmt.Fprintln(&startupBuf, args...)
+		sendReport(false)
 		return 1
+	}
+
+	if os.Geteuid() != 0 {
+		return fail("helper must run as root (try: sudo pvpn helper)")
+	}
+	env, err := platform.Detect(platform.RootFS(), platform.OSExecProbe{})
+	if err != nil {
+		return fail(err)
+	}
+	if err := platform.UnsupportedError(env); err != nil {
+		return fail(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(helper.EngineLockPath), 0o755); err != nil {
+		return fail(err)
 	}
 	lock, err := acquireHelperLock(helper.EngineLockPath)
 	if err != nil {
 		if errors.Is(err, errHelperAlreadyRunning) {
-			fmt.Fprintf(out, "pvpn helper already running at %s\n", *socket)
+			fmt.Fprintf(&startupBuf, "pvpn helper already running at %s\n", socket)
+			sendReport(true)
 			return 0
 		}
-		fmt.Fprintln(out, err)
-		return 1
+		return fail(err)
 	}
 	defer lock.Close()
 
@@ -68,24 +123,23 @@ func runHelper(args []string, out io.Writer) int {
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(*socket), 0o755); err != nil {
-		fmt.Fprintln(out, err)
-		return 1
+	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
+		return fail(err)
 	}
 
 	// Holding the lock means any socket file left at this path belongs to a
 	// helper that died without cleaning up; safe to replace.
-	_ = os.Remove(*socket)
-	ln, err := net.Listen("unix", *socket)
+	_ = os.Remove(socket)
+	ln, err := net.Listen("unix", socket)
 	if err != nil {
-		fmt.Fprintln(out, err)
-		return 1
+		return fail(err)
 	}
 	// The SO_PEERCRED UID check is the access control; the socket mode only
 	// needs to let the allowed user connect.
-	if err := os.Chmod(*socket, 0o666); err != nil {
-		fmt.Fprintln(out, err)
-		return 1
+	if err := os.Chmod(socket, 0o666); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(socket)
+		return fail(err)
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -94,17 +148,14 @@ func runHelper(args []string, out io.Writer) int {
 		<-sigCh
 		helper.HandleSignal(engine)
 		_ = ln.Close()
-		_ = os.Remove(*socket)
+		_ = os.Remove(socket)
 		os.Exit(0)
 	}()
 
-	fmt.Fprintf(out, "pvpn helper listening on %s (allowed uid %d)\n", *socket, *allowedUID)
-	// The helper outlives the CLI that spawned it via sudo and inherited its
-	// stdin/stdout/stderr for the password prompt. Left attached, this root
-	// daemon keeps the caller's terminal session open indefinitely, which
-	// leaves the shell's terminal state (e.g. echo) corrupted once the
-	// interactive session moves on. Detach now that the socket is ready.
-	detachFromTerminal()
+	fmt.Fprintf(&startupBuf, "pvpn helper listening on %s (allowed uid %d)\n", socket, allowedUID)
+	sendReport(true)
+
+	out := io.Discard
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -121,7 +172,7 @@ func runHelper(args []string, out io.Writer) int {
 			continue
 		}
 		// One tunnel, one client at a time: serve synchronously.
-		if err := helper.ServeConn(conn, engine, uid, *allowedUID); err != nil {
+		if err := helper.ServeConn(conn, engine, uid, allowedUID); err != nil {
 			fmt.Fprintln(out, err)
 		}
 	}
@@ -153,22 +204,6 @@ func acquireHelperLock(path string) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
-}
-
-// detachFromTerminal releases the controlling terminal this process inherited
-// from the sudo command that spawned it, so the helper stops holding the
-// caller's terminal fds open for its entire (indefinite) lifetime.
-func detachFromTerminal() {
-	_, _ = syscall.Setsid()
-	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-	if err != nil {
-		return
-	}
-	defer devnull.Close()
-	fd := int(devnull.Fd())
-	_ = syscall.Dup2(fd, int(os.Stdin.Fd()))
-	_ = syscall.Dup2(fd, int(os.Stdout.Fd()))
-	_ = syscall.Dup2(fd, int(os.Stderr.Fd()))
 }
 
 func defaultAllowedUID() int {
