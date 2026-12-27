@@ -19,6 +19,7 @@ The project is under active development. Its route-based leak protection has not
 - Kernel WireGuard support with a `wireguard-go` fallback
 - IPv4 and IPv6 policy routing
 - Route-based kill switch that fails closed if the tunnel interface disappears
+- Opt-in strict session kill switch (`--kill-switch`) backed by nftables on native Linux that blocks direct IPv4, IPv6, and DNS across server switches, tunnel loss, and helper restarts until explicit disconnect
 - Leak checks for public IP, DNS resolver ownership, and IPv6, re-runnable on demand
 - DNS configuration through `systemd-resolved` or a managed `resolv.conf` fallback
 - Privileged helper so the TUI itself can run as your normal user
@@ -39,6 +40,7 @@ The project is under active development. Its route-based leak protection has not
 - Go 1.26.4 or newer to build from source
 - `ip` from iproute2
 - `wg` from wireguard-tools
+- `nft` from nftables (optional; required only for `--kill-switch` strict mode on native Linux)
 - `sudo`
 - Either kernel WireGuard support or `wireguard-go`
 - `resolvectl` when using systemd-resolved
@@ -78,21 +80,26 @@ On first use:
 
 `pvpn` requests administrator permission before opening the TUI when its privileged helper is not already running. The helper configures the WireGuard interface, routes, and DNS. Do not run the entire TUI with `sudo` unless you are troubleshooting.
 
-Imported profiles are shown first on later launches. Press `enter` on a profile to connect. On the dashboard, `d` disconnects, `s` switches server, `l` re-runs the leak checks, and `ctrl+c` quits while leaving the tunnel up.
+Imported profiles are shown first on later launches. Press `enter` on a profile to connect.
+
+Exit and disconnect behavior:
+
+- **Standard mode** (`pvpn tui`): on the dashboard, `d` or `q` disconnects, `s` switches server, `l` re-runs leak checks, and exiting the TUI (`ctrl+c` or `esc`) runs best-effort disconnect cleanup after restoring the terminal.
+- **Strict kill-switch mode** (`pvpn tui --kill-switch` or `pvpn connect --kill-switch <target>`): only `d` or `pvpn disconnect` releases the kill switch. Quitting the TUI (`ctrl+c`, `esc`, or `q` on the dashboard) leaves strict protection attached to the helper.
 
 ## Commands
 
 ```text
-pvpn tui                         Open the terminal UI
-pvpn doctor                      Show platform and dependency diagnostics
-pvpn status                      Show the current tunnel status
-pvpn disconnect                  Disconnect the active tunnel
+pvpn tui [--kill-switch]                       Open the terminal UI
+pvpn doctor                                    Show platform and dependency diagnostics
+pvpn status                                    Show the current tunnel and protection status
+pvpn disconnect                                Disconnect the active tunnel (and release strict kill switch)
 
-pvpn login                       Experimental Proton API login
-pvpn servers                     List servers available to the account
-pvpn connect <country|server>    Connect by country code or exact server name
-pvpn genconf <server>            Generate a WireGuard configuration
-pvpn helper                      Run the privileged helper manually
+pvpn login                                     Experimental Proton API login
+pvpn servers                                   List servers available to the account
+pvpn connect [--kill-switch] <country|server>  Connect by country code or exact server name
+pvpn genconf <server>                          Generate a WireGuard configuration
+pvpn helper                                    Run the privileged helper manually
 ```
 
 For example, `pvpn connect NL` selects the least-loaded accessible server in the Netherlands, while `pvpn connect 'NL#42'` requests an exact logical server.
@@ -111,7 +118,10 @@ This mode communicates with undocumented Proton VPN API endpoints and presents a
 
 ## Security and privacy considerations
 
-- **Kill-switch scope:** while a tunnel is active, policy routing retains an unreachable fallback if the WireGuard interface disappears. An intentional disconnect removes those rules; this is not an always-on kill switch across reboots or before the first connection.
+- **Kill-switch scope:**
+  - **Standard (default):** while a tunnel is active, policy routing retains an unreachable fallback if the WireGuard interface disappears. An intentional disconnect removes those rules.
+  - **Strict (`--kill-switch`, native Linux only):** installs a helper-owned `inet pvpn` nftables output drop policy before mutating the tunnel. Only loopback, the verified `pvpn0` tunnel interface, and WireGuard-marked UDP to the resolved numeric IPv4 peer are permitted; direct IPv4, IPv6, DNS, LAN, and SSH traffic are blocked until deliberate `pvpn disconnect` (or `d` in the TUI). Initial DNS lookups and API requests precede protection. Strict mode does not persist across reboot and currently excludes WSL2, split-tunnel profiles, and IPv6 WireGuard endpoints.
+  - **Administrator recovery:** if the helper reports **Protection unknown** (for example due to a corrupt `/run/pvpn/killswitch.json` marker or foreign `inet pvpn` table), inspect live rules with `sudo nft list table inet pvpn`, confirm ownership, then run `sudo nft delete table inet pvpn` and remove `/run/pvpn/killswitch.json` before restarting the helper.
 - **Profile secrets:** imported profiles contain a WireGuard private key. They are stored in `~/.config/pvpn/profiles/` (or `$XDG_CONFIG_HOME/pvpn/profiles/`) with directory mode `0700` and file mode `0600`.
 - **API credentials:** experimental API sessions and the WireGuard key seed are stored as `0600` plaintext files under `~/.config/pvpn/`. The project does not currently use an operating-system keyring.
 - **Split address families:** IPv4 and IPv6 are routed independently. If an imported full-tunnel profile omits `0.0.0.0/0` or `::/0`, the omitted family is blocked while connected instead of falling back to the physical default route. API-generated configurations use both families when the selected server advertises IPv6 support.

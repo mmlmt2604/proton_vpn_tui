@@ -58,10 +58,14 @@ func runHelper(args []string, out io.Writer) int {
 
 	engine := vpn.NewEngine(env)
 	// Only the process holding the global engine lock may inspect or reconcile
-	// the shared interface, routes, DNS, and recovery journal.
+	// the shared interface, routes, DNS, and recovery journal. When strict
+	// protection is active or unknown, keep the socket open even on cleanup
+	// failure so status and disconnect recovery remain reachable.
 	if err := engine.ReconcileStaleState(); err != nil {
 		fmt.Fprintln(out, "reconcile stale VPN state:", err)
-		return 1
+		if !engine.NeedsRecoverySocket() {
+			return 1
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(*socket), 0o755); err != nil {
@@ -174,26 +178,4 @@ func defaultAllowedUID() int {
 		}
 	}
 	return os.Getuid()
-}
-
-func peerUID(conn net.Conn) (int, error) {
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return -1, errors.New("helper connection is not a unix socket")
-	}
-	raw, err := uc.SyscallConn()
-	if err != nil {
-		return -1, err
-	}
-	var cred *unix.Ucred
-	var credErr error
-	if err := raw.Control(func(fd uintptr) {
-		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-	}); err != nil {
-		return -1, err
-	}
-	if credErr != nil {
-		return -1, credErr
-	}
-	return int(cred.Uid), nil
 }

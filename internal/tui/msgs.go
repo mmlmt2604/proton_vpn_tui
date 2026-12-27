@@ -37,6 +37,7 @@ const (
 	opBrowserOpen
 	opAPIConnect
 	opProfileConnect
+	opStartupStatus
 	opStatus
 	opDisconnect
 )

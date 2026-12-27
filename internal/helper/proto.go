@@ -9,22 +9,31 @@ import (
 	"proton_vpn_tui/internal/vpn"
 )
 
+// ProtocolVersion identifies the helper RPC wire protocol version. Version 2
+// adds atomic connect/disconnect operations and strict kill-switch support.
+const ProtocolVersion = 2
+
+var ErrLegacyHelper = errors.New("running helper does not support strict kill switch (protocol v2 required); restart the helper")
+
 type Request struct {
-	ID     int                  `json:"id"`
-	Op     string               `json:"op"`
-	Config *vpn.WireGuardConfig `json:"config,omitempty"`
+	Version int                  `json:"version,omitempty"`
+	ID      int                  `json:"id"`
+	Op      string               `json:"op"`
+	Config  *vpn.WireGuardConfig `json:"config,omitempty"`
+	Strict  bool                 `json:"strict,omitempty"`
 }
 
 type Response struct {
-	ID     int                   `json:"id"`
-	OK     bool                  `json:"ok"`
-	Err    string                `json:"err,omitempty"`
-	Status *vpn.ConnectionStatus `json:"status,omitempty"`
+	Version int                   `json:"version,omitempty"`
+	ID      int                   `json:"id"`
+	OK      bool                  `json:"ok"`
+	Err     string                `json:"err,omitempty"`
+	Status  *vpn.ConnectionStatus `json:"status,omitempty"`
 }
 
 func ValidateOp(op string) error {
 	switch op {
-	case "up", "down", "status", "detach", "shutdown":
+	case "up", "down", "status", "detach", "shutdown", "connect", "disconnect":
 		return nil
 	default:
 		return errors.New("unknown op")

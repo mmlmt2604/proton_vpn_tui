@@ -57,6 +57,8 @@ type App struct {
 	plan              string
 	connected         bool
 	connectionUnknown bool
+	protection        vpn.ProtectionState
+	protectionDetail  string
 	server            string // connected server name, for the header
 	// connectionEpoch identifies the newest connection-affecting operation.
 	// Production status/connect/disconnect commands always capture a nonzero
@@ -88,6 +90,7 @@ func NewApp(deps Deps) App {
 		deps:            deps,
 		loggedIn:        deps.StartLoggedIn,
 		username:        deps.Username,
+		protection:      vpn.ProtectionStandard,
 		connectionEpoch: 1,
 	}
 	a.profileImport.preview = deps.previewProfileCmd
@@ -100,10 +103,13 @@ func NewApp(deps Deps) App {
 	return a
 }
 
-// Init also samples the public IP before any tunnel exists; that baseline
-// ("real IP") is what the connected dashboard compares against to prove the
-// VPN actually changed the egress address.
+// Init checks helper status before sampling the pre-tunnel public IP so an
+// already-connected or traffic-blocked strict session never triggers an
+// unnecessary direct lookup.
 func (a App) Init() tea.Cmd {
+	if a.deps.Status != nil {
+		return tea.Batch(a.deps.loadProfilesCmd(), a.deps.startupStatusCmd(a.connectionEpoch))
+	}
 	return tea.Batch(a.deps.loadProfilesCmd(), a.deps.publicIPCmd(true))
 }
 
@@ -162,6 +168,9 @@ func (a App) headerView(w int) string {
 	} else if a.connected {
 		conn = goodStyle.Render("●") + " " + goodStyle.Render("vpn: connected to "+a.server)
 	}
+	if badge := a.protectionHeaderBadge(); badge != "" {
+		conn = badge + "  " + conn
+	}
 	left := acct
 	gap := w - lipgloss.Width(left) - lipgloss.Width(conn)
 	if gap < 2 {
@@ -214,7 +223,14 @@ func (a App) footerView(w int) string {
 		if a.selection == selectionProfiles {
 			switchLabel = "switch profile"
 		}
-		h = hints("d", "disconnect", "s", switchLabel, "l", "recheck leaks", "ctrl+c", "quit")
+		if a.protection.IsStrict() {
+			h = hints("d", "disconnect (release)", "s", switchLabel, "l", "recheck leaks", "ctrl+c", "quit (keeps protection)")
+		} else {
+			h = hints("d", "disconnect", "s", switchLabel, "l", "recheck leaks", "ctrl+c", "quit")
+		}
+	}
+	if (a.protection == vpn.ProtectionBlocked || a.protection == vpn.ProtectionUnknown) && a.screen != screenDashboard {
+		h = hints("d", "disconnect (release)") + "  " + h
 	}
 	if a.connectionPending {
 		h = hints("wait", "connection operation in progress")
@@ -227,23 +243,24 @@ func (a App) footerView(w int) string {
 }
 
 func (a App) screenView() string {
+	var body string
 	switch a.screen {
 	case screenLoading:
-		return panel("startup", accentStyle.Render("⟳ loading profiles..."), 40)
+		body = panel("startup", accentStyle.Render("⟳ loading profiles..."), 40)
 	case screenAuthMethod:
-		return a.auth.View()
+		body = a.auth.View()
 	case screenImport:
-		return a.profileImport.View()
+		body = a.profileImport.View()
 	case screenConfirm:
-		return a.confirm.View()
+		body = a.confirm.View()
 	case screenProfiles:
-		return a.profiles.View()
+		body = a.profiles.View()
 	case screenLogin:
-		return a.login.View()
+		body = a.login.View()
 	case screenTOTP:
-		return a.totp.View()
+		body = a.totp.View()
 	case screenServers:
-		return a.servers.View()
+		body = a.servers.View()
 	case screenDashboard:
 		v := a.dash.View()
 		if a.connected && len(a.events) > 0 {
@@ -257,7 +274,52 @@ func (a App) screenView() string {
 			}
 			v += "\n" + panel("log", strings.Join(tail, "\n"), w)
 		}
-		return v
+		body = v
+	default:
+		return ""
+	}
+	if banner := a.protectionBannerView(); banner != "" && a.screen != screenDashboard {
+		return banner + "\n" + body
+	}
+	return body
+}
+
+func (a App) protectionHeaderBadge() string {
+	switch a.protection.Normalized() {
+	case vpn.ProtectionArmed:
+		return goodStyle.Render("[strict kill switch: armed]")
+	case vpn.ProtectionBlocked:
+		return warnStyle.Render("[Traffic blocked]")
+	case vpn.ProtectionUnknown:
+		return badStyle.Render("[Protection unknown]")
+	default:
+		if a.deps.StrictKillSwitch {
+			return accentStyle.Render("[kill switch: strict]")
+		}
+		return ""
+	}
+}
+
+func (a App) protectionBannerView() string {
+	w := a.width
+	if w <= 0 {
+		w = 84
+	}
+	switch a.protection.Normalized() {
+	case vpn.ProtectionBlocked:
+		msg := warnStyle.Render("■ Traffic blocked") + " — direct IPv4, IPv6, and DNS traffic is blocked."
+		if a.protectionDetail != "" {
+			msg += "\n" + dimStyle.Render(a.protectionDetail)
+		}
+		msg += "\n" + dimStyle.Render("select a profile/server to retry, or press d to disconnect and release the kill switch")
+		return panel("protection", msg, w)
+	case vpn.ProtectionUnknown:
+		msg := badStyle.Render("✗ Protection unknown") + " — helper contact or firewall verification failed."
+		if a.protectionDetail != "" {
+			msg += "\n" + dimStyle.Render(a.protectionDetail)
+		}
+		msg += "\n" + dimStyle.Render("press d or run `pvpn disconnect` to recover")
+		return panel("protection", msg, w)
 	default:
 		return ""
 	}
@@ -324,6 +386,15 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.invalidateConnectionOperation()
 			a.screen = screenAuthMethod
 			return a, nil
+		}
+		if (a.protection == vpn.ProtectionBlocked || a.protection == vpn.ProtectionUnknown) &&
+			!a.connectionPending && a.deps.Disconnect != nil && m.String() == "d" &&
+			(a.screen == screenProfiles || a.screen == screenAuthMethod || (a.screen == screenServers && !a.servers.searching)) {
+			a.err = nil
+			epoch := nextConnectionEpoch(a.connectionEpoch)
+			a.connectionEpoch = epoch
+			a.connectionPending = true
+			return a, a.deps.disconnectCmd(epoch)
 		}
 		a.err = nil
 		return a.updateScreen(msg)
@@ -486,9 +557,16 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.op == opAPIConnect || m.op == opProfileConnect || m.op == opDisconnect {
 			a.connectionPending = false
 		}
+		if m.op == opStartupStatus || (m.op == opStatus && (a.protection.IsStrict() || a.deps.StrictKillSwitch)) {
+			a.protection = vpn.ProtectionUnknown
+			a.protectionDetail = "lost helper contact: " + m.err.Error()
+			a.connectionUnknown = true
+			a.dash.status.Protection = vpn.ProtectionUnknown
+			a.dash.status.ProtectionDetail = a.protectionDetail
+		}
 		a.err = m.err
 		a.addEvent("error: " + m.err.Error())
-		if a.screen == screenLoading {
+		if a.screen == screenLoading && m.op == opLoadProfiles {
 			return a.applyStartupPrecedence(nil)
 		}
 		// Let the active screen react too (e.g. clear its busy state).
@@ -523,8 +601,12 @@ func (a App) acceptsError(msg errMsg) bool {
 		return a.screen == screenServers
 	case opProfileConnect:
 		return a.screen == screenProfiles
-	case opStatus, opDisconnect:
+	case opStartupStatus:
+		return true
+	case opStatus:
 		return a.screen == screenDashboard
+	case opDisconnect:
+		return a.screen == screenDashboard || a.protection == vpn.ProtectionBlocked || a.protection == vpn.ProtectionUnknown
 	default:
 		return false
 	}
@@ -548,7 +630,7 @@ func (a App) handleConnectionStatus(msg connStatusMsg) (tea.Model, tea.Cmd) {
 		if !legacy {
 			return a, nil
 		}
-	case opStatus, opDisconnect:
+	case opStartupStatus, opStatus, opDisconnect:
 	default:
 		return a, nil
 	}
@@ -557,6 +639,16 @@ func (a App) handleConnectionStatus(msg connStatusMsg) (tea.Model, tea.Cmd) {
 	}
 
 	a.applyConnectionSnapshot(msg.st)
+	if msg.op == opStartupStatus {
+		if msg.st.State == vpn.StateConnected {
+			a.screen = screenDashboard
+			return a, tea.Batch(statsTick(), a.deps.leakCmd(), a.deps.latencyCmd(), a.deps.publicIPCmd(false))
+		}
+		if !msg.st.Protection.IsStrict() {
+			return a, a.deps.publicIPCmd(true)
+		}
+		return a, nil
+	}
 	if msg.st.State == vpn.StateDisconnected && a.screen == screenDashboard {
 		a.showSelectionList("disconnected")
 	}
@@ -597,7 +689,7 @@ func (a App) handleOperationFailure(msg operationFailedMsg) (tea.Model, tea.Cmd)
 			return a, nil
 		}
 	case opDisconnect:
-		if a.screen != screenDashboard {
+		if a.screen != screenDashboard && a.protection != vpn.ProtectionBlocked && a.protection != vpn.ProtectionUnknown {
 			return a, nil
 		}
 	default:
@@ -618,12 +710,21 @@ func (a App) handleOperationFailure(msg operationFailedMsg) (tea.Model, tea.Cmd)
 	a.connectionUnknown = true
 	a.connected = false
 	a.server = ""
+	if a.protection.IsStrict() || a.deps.StrictKillSwitch {
+		a.protection = vpn.ProtectionUnknown
+		a.protectionDetail = "helper unreachable; protection state unknown"
+	}
 	a.servers.current = ""
 	a.profiles.current = ""
 	a.servers.message = ""
 	a.profiles.message = ""
 	a.dash.connected = false
-	a.dash.status = vpn.ConnectionStatus{State: vpn.StateError, Err: "VPN state unknown"}
+	a.dash.status = vpn.ConnectionStatus{
+		State:            vpn.StateError,
+		Protection:       a.protection,
+		ProtectionDetail: a.protectionDetail,
+		Err:              "VPN state unknown",
+	}
 	if msg.statusErr != nil {
 		a.err = fmt.Errorf("%w; VPN state check failed: %v", msg.err, msg.statusErr)
 	} else {
@@ -652,6 +753,8 @@ func (a App) clearOperationMessage(msg operationFailedMsg) (tea.Model, tea.Cmd) 
 func (a *App) applyConnectionSnapshot(status vpn.ConnectionStatus) {
 	wasConnected := a.connected
 	a.connectionUnknown = false
+	a.protection = status.Protection.Normalized()
+	a.protectionDetail = status.ProtectionDetail
 	a.connected = status.State == vpn.StateConnected
 	if a.connected {
 		a.server = status.Server
@@ -685,7 +788,7 @@ func (a *App) applyConnectionSnapshot(status vpn.ConnectionStatus) {
 
 func isConnectionOp(op asyncOp) bool {
 	switch op {
-	case opAPIConnect, opProfileConnect, opStatus, opDisconnect:
+	case opAPIConnect, opProfileConnect, opStartupStatus, opStatus, opDisconnect:
 		return true
 	default:
 		return false
@@ -706,6 +809,9 @@ func (a *App) invalidateConnectionOperation() {
 
 func (a App) applyStartupPrecedence(profiles []profile.Profile) (tea.Model, tea.Cmd) {
 	a.profiles.profiles = append([]profile.Profile(nil), profiles...)
+	if a.screen == screenDashboard {
+		return a, nil
+	}
 	if len(profiles) > 0 {
 		a.selection = selectionProfiles
 		a.screen = screenProfiles
@@ -788,7 +894,8 @@ func (a App) updateScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case screenDashboard:
 		key, isKey := msg.(tea.KeyMsg)
-		starting := isKey && (key.String() == "d" || key.String() == "q") && !a.connectionPending && a.deps.Disconnect != nil
+		isDisconnectKey := isKey && (key.String() == "d" || (key.String() == "q" && !a.protection.IsStrict() && !a.deps.StrictKillSwitch))
+		starting := isDisconnectKey && !a.connectionPending && a.deps.Disconnect != nil
 		epoch := nextConnectionEpoch(a.connectionEpoch)
 		if starting {
 			a.dash.disconnect = func() tea.Cmd { return a.deps.disconnectCmd(epoch) }
@@ -805,9 +912,14 @@ func (a App) updateScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, cmd
 }
 
-// NeedsDisconnectOnExit reports whether the final model owns a tunnel that
-// should be torn down after Bubble Tea has restored the terminal.
+// NeedsDisconnectOnExit reports whether the final model owns a standard tunnel
+// that should be torn down after Bubble Tea has restored the terminal. Strict
+// kill-switch sessions always stay attached to the helper on exit until
+// deliberately released with `d` or `pvpn disconnect`.
 func (a App) NeedsDisconnectOnExit() bool {
+	if a.protection.IsStrict() {
+		return false
+	}
 	return (a.connected || a.connectionUnknown) && a.deps.Disconnect != nil
 }
 
